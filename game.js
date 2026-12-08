@@ -34,9 +34,21 @@
 
   const STATES = Object.freeze({
     MENU: "MENU",
-    PLACEHOLDER: "SIMULATION_PLACEHOLDER",
+    PLAYING: "PLAYING",
+    PAUSED: "PAUSED",
+    LEVEL_COMPLETE: "LEVEL_COMPLETE",
+    GAME_OVER: "GAME_OVER",
   });
 
+  const TRANSITIONS = Object.freeze({
+    MENU: Object.freeze([STATES.PLAYING]),
+    PLAYING: Object.freeze([STATES.PAUSED, STATES.LEVEL_COMPLETE, STATES.GAME_OVER, STATES.MENU]),
+    PAUSED: Object.freeze([STATES.PLAYING, STATES.MENU]),
+    LEVEL_COMPLETE: Object.freeze([STATES.PLAYING, STATES.MENU]),
+    GAME_OVER: Object.freeze([STATES.PLAYING, STATES.MENU]),
+  });
+
+  const MAX_DELTA_TIME = 0.05;
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   const iceMotes = Array.from({ length: 24 }, (_, index) => ({
@@ -54,14 +66,28 @@
     { baseX: 0.88, y: 0.64, width: 68, height: 14, speed: 0.011 },
   ]);
 
+  function createInitialSimulationState() {
+    return {
+      simulationTime: 0,
+      rotorAngle: 0,
+      commutator: { ready: false, brushAngle: 0 },
+      batteries: { ready: false, primary: 100, secondary: 100 },
+      icebergs: { ready: false, activeCount: 0 },
+    };
+  }
+
   let state = STATES.MENU;
+  let simState = createInitialSimulationState();
   let soundMuted = false;
   let elapsedTime = 0;
-  let rotorAngle = 0;
   let previousTimestamp = null;
+  let frameCount = 0;
+  let lastDeltaTime = 0;
   let animationFrameId = null;
   let hoveredAction = null;
   const hitAreas = [];
+  const pointerState = { x: 0, y: 0, active: false, isDown: false };
+  const inputKeys = new Set();
 
   function resizeCanvas() {
     const bounds = canvas.getBoundingClientRect();
@@ -93,23 +119,33 @@
     context.fillText(text, x, y);
   }
 
-  function drawButton(label, action, x, y, width, height) {
+  function drawButton(label, action, x, y, width, height, primary = false) {
     const hovered = hoveredAction === action;
     roundedRectPath(x, y, width, height, 8);
-    context.fillStyle = hovered ? "rgba(116, 232, 245, 0.24)" : "rgba(116, 232, 245, 0.12)";
+    if (primary) {
+      context.fillStyle = hovered ? "#9bf1fa" : "#74e8f5";
+    } else {
+      context.fillStyle = hovered ? "rgba(116, 232, 245, 0.24)" : "rgba(116, 232, 245, 0.12)";
+    }
     context.fill();
-    context.strokeStyle = hovered ? "#74e8f5" : "rgba(116, 232, 245, 0.48)";
+    context.strokeStyle = primary
+      ? "rgba(116, 232, 245, 0.85)"
+      : hovered ? "#74e8f5" : "rgba(116, 232, 245, 0.48)";
     context.lineWidth = 1.2;
     context.stroke();
-    drawText(label, x + width / 2, y + height / 2, "600 12px Consolas, monospace", "#f2f9fb");
+    drawText(
+      label,
+      x + width / 2,
+      y + height / 2,
+      "600 12px Consolas, monospace",
+      primary ? "#061620" : "#f2f9fb"
+    );
     hitAreas.push({ action, x, y, width, height });
   }
 
   function drawGlacierHorizon(width, height) {
     const horizonY = height * 0.34;
     context.save();
-
-    // Distant Arctic glacier ridge
     context.beginPath();
     context.moveTo(0, horizonY);
     context.lineTo(width * 0.14, horizonY - height * 0.09);
@@ -125,7 +161,6 @@
     context.fillStyle = "rgba(182, 234, 246, 0.10)";
     context.fill();
 
-    // Crisp glacier crest highlight
     context.beginPath();
     context.moveTo(0, horizonY);
     context.lineTo(width * 0.14, horizonY - height * 0.09);
@@ -177,7 +212,6 @@
 
     drawGlacierHorizon(width, height);
 
-    // Subtle fjord channel current bands
     const waveShift = reduceMotion ? 0 : Math.sin(motionTime * 0.7) * 8;
     context.save();
     context.strokeStyle = "rgba(116, 232, 245, 0.10)";
@@ -200,7 +234,6 @@
 
     drawFloatingIce(width, height, motionTime);
 
-    // Subtle Arctic ice motes
     iceMotes.forEach((mote) => {
       const y = ((mote.y + motionTime * mote.speed) % 1) * height;
       const sway = reduceMotion ? 0 : Math.sin(motionTime * 0.8 + mote.phase) * 5;
@@ -210,7 +243,6 @@
       context.fill();
     });
 
-    // Commutator rotor motif
     const centerX = state === STATES.MENU ? width * 0.78 : width * 0.5;
     const centerY = state === STATES.MENU ? height * 0.49 : height * 0.54;
     const radius = Math.min(width, height) * (state === STATES.MENU ? 0.21 : 0.18);
@@ -224,7 +256,6 @@
     context.lineWidth = 2;
     context.stroke();
 
-    // Brush contact arcs
     context.strokeStyle = "#f5a65b";
     context.lineWidth = 4;
     context.beginPath();
@@ -234,8 +265,7 @@
     context.arc(0, 0, radius + 8, Math.PI - 0.32, Math.PI + 0.32);
     context.stroke();
 
-    // Rotating armature
-    context.rotate(reduceMotion ? 0.4 : rotorAngle);
+    context.rotate(reduceMotion ? 0.4 : simState.rotorAngle);
     for (let i = 0; i < 4; i += 1) {
       const a = (i * Math.PI) / 2;
       context.beginPath();
@@ -256,27 +286,87 @@
     context.restore();
   }
 
-  function drawPlaceholderState(width, height) {
+  function drawEngineOverlay(width, height) {
     const compact = width < 440;
     drawText("FJORD COMMUTATOR  //  G1538", 22, 26, `${compact ? "10px" : "12px"} Consolas, monospace`, "#74e8f5", "left");
-    drawText("PHASE 02 STANDBY", width - 22, 26, `${compact ? "10px" : "11px"} Consolas, monospace`, "#4fd1c5", "right");
 
-    drawText(
-      "SIMULATION STANDBY",
-      width / 2,
-      height * 0.2,
-      `700 ${compact ? "20px" : "28px"} 'Segoe UI', system-ui, sans-serif`,
-      "#f2f9fb"
-    );
-    drawText(
-      "Placeholder simulation state active. Core commutator gameplay will be added in upcoming phases.",
-      width / 2,
-      height * 0.27,
-      `${compact ? "11px" : "13px"} 'Segoe UI', system-ui, sans-serif`,
-      "#98b4bf"
-    );
+    if (state === STATES.PLAYING) {
+      drawButton("PAUSE Ⅱ", "pause", width - 106, 12, 84, 32, false);
+      drawText(
+        "SIMULATION ENGINE ACTIVE",
+        width / 2,
+        height * 0.19,
+        `700 ${compact ? "19px" : "26px"} 'Segoe UI', system-ui, sans-serif`,
+        "#f2f9fb"
+      );
+      drawText(
+        `STATE: PLAYING · SIM TIME ${simState.simulationTime.toFixed(1)}s`,
+        width / 2,
+        height * 0.26,
+        `${compact ? "10px" : "12px"} Consolas, monospace`,
+        "#98b4bf"
+      );
+      drawText(
+        "ESC / SPACE / P · PAUSE   |   M · MENU",
+        width / 2,
+        height - 76,
+        `${compact ? "9px" : "10px"} Consolas, monospace`,
+        "#7794a0"
+      );
+      drawButton("RETURN TO MENU", "menu", width / 2 - 84, height - 54, 168, 36, false);
+      return;
+    }
 
-    drawButton("RETURN TO MENU", "return-menu", width / 2 - 84, height - 62, 168, 38);
+    if (state === STATES.PAUSED) {
+      context.fillStyle = "rgba(6, 16, 24, 0.74)";
+      context.fillRect(0, 0, width, height);
+      drawText("PAUSED", width / 2, height * 0.34, "700 32px 'Segoe UI', system-ui, sans-serif", "#f2f9fb");
+      drawText(
+        `SIMULATION FROZEN AT ${simState.simulationTime.toFixed(1)}s`,
+        width / 2,
+        height * 0.43,
+        "12px Consolas, monospace",
+        "#98b4bf"
+      );
+      drawButton("RESUME", "resume", width / 2 - 84, height * 0.52, 168, 40, true);
+      drawButton("RETURN TO MENU", "menu", width / 2 - 84, height * 0.52 + 52, 168, 38, false);
+      return;
+    }
+
+    if (state === STATES.LEVEL_COMPLETE) {
+      context.fillStyle = "rgba(6, 16, 24, 0.76)";
+      context.fillRect(0, 0, width, height);
+      drawText("SECTOR COMPLETE", width / 2, height * 0.34, "700 28px 'Segoe UI', system-ui, sans-serif", "#74e8f5");
+      drawText("State placeholder ready for level completion flow.", width / 2, height * 0.43, "13px 'Segoe UI', system-ui, sans-serif", "#98b4bf");
+      drawButton("RESTART", "restart", width / 2 - 84, height * 0.53, 168, 38, true);
+      drawButton("RETURN TO MENU", "menu", width / 2 - 84, height * 0.53 + 50, 168, 36, false);
+      return;
+    }
+
+    if (state === STATES.GAME_OVER) {
+      context.fillStyle = "rgba(18, 12, 16, 0.76)";
+      context.fillRect(0, 0, width, height);
+      drawText("SIMULATION HALTED", width / 2, height * 0.34, "700 28px 'Segoe UI', system-ui, sans-serif", "#f5a65b");
+      drawText("State placeholder ready for game-over recovery flow.", width / 2, height * 0.43, "13px 'Segoe UI', system-ui, sans-serif", "#98b4bf");
+      drawButton("RETRY", "restart", width / 2 - 84, height * 0.53, 168, 38, true);
+      drawButton("RETURN TO MENU", "menu", width / 2 - 84, height * 0.53 + 50, 168, 36, false);
+    }
+  }
+
+  function updateSimulationSystems(deltaTime) {
+    simState.simulationTime += deltaTime;
+    simState.rotorAngle = (simState.rotorAngle + deltaTime * 1.4) % (Math.PI * 2);
+  }
+
+  function update(deltaTime) {
+    if (state !== STATES.PAUSED) {
+      elapsedTime += deltaTime;
+    }
+    if (state === STATES.MENU) {
+      simState.rotorAngle = (simState.rotorAngle + deltaTime * 0.65) % (Math.PI * 2);
+    } else if (state === STATES.PLAYING) {
+      updateSimulationSystems(deltaTime);
+    }
   }
 
   function render() {
@@ -291,9 +381,86 @@
     hitAreas.length = 0;
 
     drawFjordBackdrop(width, height);
-    if (state === STATES.PLACEHOLDER) {
-      drawPlaceholderState(width, height);
+    if (state !== STATES.MENU) {
+      drawEngineOverlay(width, height);
     }
+  }
+
+  function resetSimulationState() {
+    simState = createInitialSimulationState();
+    hoveredAction = null;
+    previousTimestamp = null;
+  }
+
+  function transitionTo(nextState) {
+    if (!Object.values(STATES).includes(nextState)) return false;
+    if (nextState === state) return true;
+    if (!TRANSITIONS[state].includes(nextState)) {
+      console.warn(`Fjord Commutator (G1538): invalid transition ${state} -> ${nextState}.`);
+      return false;
+    }
+
+    const previousState = state;
+    state = nextState;
+
+    if (state === STATES.PLAYING && previousState !== STATES.PAUSED) {
+      resetSimulationState();
+    } else if (state === STATES.PLAYING && previousState === STATES.PAUSED) {
+      previousTimestamp = null;
+    } else if (state === STATES.MENU) {
+      resetSimulationState();
+    }
+
+    const inEngine = state !== STATES.MENU;
+    stageShell.classList.toggle("is-running", inEngine);
+    canvas.tabIndex = inEngine ? 0 : -1;
+    canvas.style.cursor = "default";
+    hoveredAction = null;
+
+    if (state === STATES.MENU) {
+      canvas.setAttribute("aria-label", "Fjord Commutator simulation canvas");
+      statusEl.textContent = "Main menu. Select Start Simulation or How to Play.";
+      startButton.focus({ preventScroll: true });
+    } else if (state === STATES.PLAYING) {
+      canvas.setAttribute("aria-label", "Simulation active. Press Escape, Space, or P to pause.");
+      statusEl.textContent = "Simulation active. Press Escape, Space, or P to pause.";
+      canvas.focus({ preventScroll: true });
+    } else if (state === STATES.PAUSED) {
+      canvas.setAttribute("aria-label", "Simulation paused. Press Escape, Space, or P to resume.");
+      statusEl.textContent = "Simulation paused.";
+    } else if (state === STATES.LEVEL_COMPLETE) {
+      canvas.setAttribute("aria-label", "Sector complete.");
+      statusEl.textContent = "Sector complete.";
+    } else if (state === STATES.GAME_OVER) {
+      canvas.setAttribute("aria-label", "Simulation halted. Select Retry or Return to Menu.");
+      statusEl.textContent = "Simulation halted.";
+    }
+
+    render();
+    return true;
+  }
+
+  function startSimulation() {
+    if (instructionsDialog.open) closeInstructions();
+    return transitionTo(STATES.PLAYING);
+  }
+
+  function pause() {
+    return state === STATES.PLAYING && transitionTo(STATES.PAUSED);
+  }
+
+  function resume() {
+    return state === STATES.PAUSED && transitionTo(STATES.PLAYING);
+  }
+
+  function togglePause() {
+    if (state === STATES.PLAYING) return pause();
+    if (state === STATES.PAUSED) return resume();
+    return false;
+  }
+
+  function returnToMenu() {
+    return state === STATES.MENU ? true : transitionTo(STATES.MENU);
   }
 
   function updateSoundToggleUI() {
@@ -328,43 +495,25 @@
     statusEl.textContent = "How to Play instructions closed.";
   }
 
-  function startSimulation() {
-    if (instructionsDialog.open) closeInstructions();
-    if (state === STATES.PLACEHOLDER) return true;
-    state = STATES.PLACEHOLDER;
-    stageShell.classList.add("is-running");
-    canvas.tabIndex = 0;
-    canvas.focus({ preventScroll: true });
-    statusEl.textContent = "Simulation placeholder state active. Press Escape or select Return to Menu.";
-    render();
-    return true;
-  }
-
-  function returnToMenu() {
-    if (state === STATES.MENU) return true;
-    state = STATES.MENU;
-    hoveredAction = null;
-    canvas.style.cursor = "default";
-    stageShell.classList.remove("is-running");
-    canvas.tabIndex = -1;
-    statusEl.textContent = "Main menu. Select Start Simulation or How to Play.";
-    startButton.focus({ preventScroll: true });
-    render();
-    return true;
+  function handleCanvasAction(action) {
+    if (action === "pause") pause();
+    else if (action === "resume") resume();
+    else if (action === "menu") returnToMenu();
+    else if (action === "restart") transitionTo(STATES.PLAYING);
   }
 
   function frame(timestamp) {
     animationFrameId = null;
     const deltaTime = previousTimestamp === null
       ? 0
-      : Math.min(Math.max((timestamp - previousTimestamp) / 1000, 0), 0.05);
+      : Math.min(Math.max((timestamp - previousTimestamp) / 1000, 0), MAX_DELTA_TIME);
     previousTimestamp = timestamp;
+    lastDeltaTime = deltaTime;
+    frameCount += 1;
 
-    elapsedTime += deltaTime;
-    rotorAngle = (rotorAngle + deltaTime * (state === STATES.PLACEHOLDER ? 1.4 : 0.65)) % (Math.PI * 2);
-
+    update(deltaTime);
     render();
-    animationFrameId = window.requestAnimationFrame(frame);
+    requestNextFrame();
   }
 
   function requestNextFrame() {
@@ -386,41 +535,85 @@
   });
 
   canvas.addEventListener("pointermove", (event) => {
-    if (state !== STATES.PLACEHOLDER) return;
     const bounds = canvas.getBoundingClientRect();
-    const x = event.clientX - bounds.left;
-    const y = event.clientY - bounds.top;
-    const hit = hitAreas.find((area) => x >= area.x && x <= area.x + area.width && y >= area.y && y <= area.y + area.height);
+    pointerState.x = event.clientX - bounds.left;
+    pointerState.y = event.clientY - bounds.top;
+    pointerState.active = true;
+    if (state === STATES.MENU) return;
+    const hit = hitAreas.find((area) => (
+      pointerState.x >= area.x &&
+      pointerState.x <= area.x + area.width &&
+      pointerState.y >= area.y &&
+      pointerState.y <= area.y + area.height
+    ));
     hoveredAction = hit ? hit.action : null;
     canvas.style.cursor = hit ? "pointer" : "default";
   });
 
   canvas.addEventListener("pointerleave", () => {
+    pointerState.active = false;
+    pointerState.isDown = false;
     hoveredAction = null;
     canvas.style.cursor = "default";
   });
 
   canvas.addEventListener("pointerdown", (event) => {
-    if (state !== STATES.PLACEHOLDER) return;
+    if (state === STATES.MENU) return;
     const bounds = canvas.getBoundingClientRect();
     const x = event.clientX - bounds.left;
     const y = event.clientY - bounds.top;
+    pointerState.x = x;
+    pointerState.y = y;
+    pointerState.active = true;
+    pointerState.isDown = true;
+
     const hit = hitAreas.find((area) => x >= area.x && x <= area.x + area.width && y >= area.y && y <= area.y + area.height);
-    if (hit && hit.action === "return-menu") {
+    if (hit) {
+      event.preventDefault();
+      handleCanvasAction(hit.action);
+    }
+  });
+
+  canvas.addEventListener("pointerup", () => {
+    pointerState.isDown = false;
+  });
+
+  canvas.addEventListener("pointercancel", () => {
+    pointerState.active = false;
+    pointerState.isDown = false;
+  });
+
+  window.addEventListener("keydown", (event) => {
+    inputKeys.add(event.code);
+    if (instructionsDialog.open) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeInstructions();
+      }
+      return;
+    }
+
+    if (state === STATES.PLAYING || state === STATES.PAUSED) {
+      if (event.key === "Escape" || event.code === "Space" || event.key.toLowerCase() === "p") {
+        event.preventDefault();
+        togglePause();
+      } else if (event.key.toLowerCase() === "m") {
+        event.preventDefault();
+        returnToMenu();
+      }
+    } else if ((state === STATES.LEVEL_COMPLETE || state === STATES.GAME_OVER) && event.key === "Escape") {
       event.preventDefault();
       returnToMenu();
     }
   });
 
-  window.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") {
-      if (instructionsDialog.open) {
-        event.preventDefault();
-        closeInstructions();
-      } else if (state === STATES.PLACEHOLDER) {
-        event.preventDefault();
-        returnToMenu();
-      }
+  window.addEventListener("keyup", (event) => {
+    inputKeys.delete(event.code);
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      previousTimestamp = null;
     }
   });
 
@@ -444,15 +637,35 @@
     states: STATES,
     getState: () => state,
     isSoundMuted: () => soundMuted,
+    transitionTo,
+    startSimulation,
+    pause,
+    resume,
+    togglePause,
+    returnToMenu,
+    resetSimulationState,
     toggleSound,
     openInstructions,
     closeInstructions,
-    startSimulation,
-    returnToMenu,
+    getSimulationSnapshot: () => Object.freeze({
+      simulationTime: simState.simulationTime,
+      rotorAngle: simState.rotorAngle,
+      commutator: Object.freeze({ ...simState.commutator }),
+      batteries: Object.freeze({ ...simState.batteries }),
+      icebergs: Object.freeze({ ...simState.icebergs }),
+    }),
+    getInputSnapshot: () => Object.freeze({
+      pointer: Object.freeze({ ...pointerState }),
+      pressedKeys: Array.from(inputKeys),
+    }),
     getMetrics: () => Object.freeze({
       canvasWidth: canvas.width,
       canvasHeight: canvas.height,
+      dpr: window.devicePixelRatio || 1,
       elapsedTime,
+      simulationTime: simState.simulationTime,
+      frameCount,
+      lastDeltaTime,
       animationActive: animationFrameId !== null,
     }),
   });

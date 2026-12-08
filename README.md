@@ -6,21 +6,26 @@ A 2D electrical simulation game built with HTML5 Canvas, vanilla JavaScript, and
 
 Players operate glacier-floe commutator rigs across narrow fjord channels. They flip brush contacts around each unit to maintain direct current as rotors spin, while managing dual batteries, high-speed dashes, and calving iceberg hazards.
 
-## Phase 01 — Project Foundation
+## Current Progress (Phase 03 — Canvas Engine & Game-State System)
 
-Current scope implemented in Phase 01:
-- Responsive HTML5 Canvas with `devicePixelRatio` scaling.
-- Initial title screen displaying **FJORD COMMUTATOR** and **G1538**.
-- **Start Simulation** button transitioning into a placeholder simulation state (`SIMULATION_PLACEHOLDER`) with a **Return to Menu** action and `Escape` shortcut.
+- **Phase 01 — Project Foundation**: Responsive HTML5 Canvas, `index.html`, `style.css`, `game.js`, and initial `MENU` -> placeholder flow.
+- **Phase 02 — Main Menu & Visual Interface**: Arctic/Fjord visual theme, glacier horizon, drifting ice floes, **HOW TO PLAY** briefing dialog, and **SOUND ON / OFF** toggle UI.
+- **Phase 03 — Canvas Engine & Game-State System**:
+  - Centralized state machine (`MENU`, `PLAYING`, `PAUSED`, `LEVEL_COMPLETE`, `GAME_OVER`) with validated transitions via `transitionTo()`.
+  - `requestAnimationFrame` loop with clamped delta-time (`MAX_DELTA_TIME = 0.05s`) and separated `update(deltaTime)` and `render()` passes.
+  - Responsive Canvas sizing scaled by `window.devicePixelRatio`.
+  - Keyboard (`Escape`, `Space`, `P`, `M`) and pointer (`pointermove`, `pointerdown`, `pointerup`, `pointercancel`) input tracking.
+  - Pause/resume (`pause()`, `resume()`, `togglePause()`) that freezes simulation time and rotor motion while paused.
+  - Prepared state hooks (`commutator`, `batteries`, `icebergs`) for upcoming gameplay phases.
 
 ## Project Structure
 
 ```text
 fjord-commutator/
-├── index.html   # Page shell, stage container, and menu overlay
-├── style.css    # Responsive layout, theme tokens, and accessibility styles
-├── game.js      # Canvas initialization, DPR scaling, animation loop, and placeholder state
-└── README.md    # Project overview and local run instructions
+├── index.html   # Page shell, stage container, menu overlay, and briefing dialog
+├── style.css    # Arctic/Fjord theme, responsive layout, and focus styles
+├── game.js      # Canvas engine, state machine, input handling, and render/update loop
+└── README.md    # Project overview, phase progress, and local run instructions
 ```
 
 ## Run Locally
