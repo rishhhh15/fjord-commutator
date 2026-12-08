@@ -49,6 +49,11 @@
   });
 
   const MAX_DELTA_TIME = 0.05;
+  const DASH_COST = 30;
+  const DASH_DURATION = 0.45;
+  const LOW_BATTERY_THRESHOLD = 25;
+  const BATTERY_RECOVERY_ACTIVE = 7;
+  const BATTERY_RECOVERY_STANDBY = 4;
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   const iceMotes = Array.from({ length: 24 }, (_, index) => ({
@@ -77,7 +82,16 @@
         flipCount: 0,
         alignmentTime: 0,
       },
-      batteries: { ready: false, primary: 100, secondary: 100 },
+      batteries: {
+        ready: true,
+        primary: 100,
+        secondary: 100,
+        activeBank: "primary",
+        dashBank: null,
+        dashRemaining: 0,
+        dashCount: 0,
+        lowWarningTime: 0,
+      },
       icebergs: { ready: false, activeCount: 0 },
     };
   }
@@ -297,12 +311,12 @@
 
   function getRigGeometry(width, height) {
     const compact = width < 480;
-    const radius = Math.max(54, Math.min(width, height) * (compact ? 0.165 : 0.195));
+    const radius = Math.max(46, Math.min(width, height) * (compact ? 0.145 : 0.19));
     return {
       centerX: width * 0.5,
-      centerY: height * (compact ? 0.50 : 0.52),
+      centerY: height * (compact ? 0.56 : 0.52),
       radius,
-      hitRadius: radius + 36,
+      hitRadius: radius + 34,
       compact,
     };
   }
@@ -452,6 +466,96 @@
     );
   }
 
+  function drawBatteryGauge(label, bankKey, level, x, y, width, height, compact) {
+    const { activeBank, dashBank, dashRemaining, lowWarningTime } = simState.batteries;
+    const isActive = activeBank === bankKey;
+    const isDashing = dashRemaining > 0 && dashBank === bankKey;
+    const isLow = level <= LOW_BATTERY_THRESHOLD;
+    const clamped = Math.max(0, Math.min(100, level));
+    const fillRatio = clamped / 100;
+
+    hitAreas.push({ action: `select-${bankKey}`, x, y, width, height });
+
+    roundedRectPath(x, y, width, height, 10);
+    context.fillStyle = isDashing
+      ? "rgba(116, 232, 245, 0.16)"
+      : isLow
+        ? "rgba(255, 138, 101, 0.12)"
+        : "rgba(10, 26, 36, 0.84)";
+    context.fill();
+    context.strokeStyle = isLow
+      ? "#ff8a65"
+      : isActive
+        ? "#74e8f5"
+        : "rgba(116, 232, 245, 0.28)";
+    context.lineWidth = isActive ? 1.6 : 1;
+    context.stroke();
+
+    const pad = compact ? 8 : 10;
+    const headerY = y + (compact ? 11 : 14);
+    drawText(
+      label,
+      x + pad,
+      headerY,
+      `700 ${compact ? "9px" : "10px"} Consolas, monospace`,
+      isActive ? "#74e8f5" : "#98b4bf",
+      "left"
+    );
+
+    const statusTag = isLow ? "LOW" : isDashing ? "DASH" : isActive ? "ACTIVE" : `${Math.round(clamped)}%`;
+    drawText(
+      isLow ? `LOW ${Math.round(clamped)}%` : `${Math.round(clamped)}%`,
+      x + width - pad,
+      headerY,
+      `700 ${compact ? "9px" : "10px"} Consolas, monospace`,
+      isLow ? "#ffad91" : "#f2f9fb",
+      "right"
+    );
+
+    const barX = x + pad;
+    const barY = y + (compact ? 22 : 27);
+    const barW = width - pad * 2;
+    const barH = compact ? 8 : 10;
+    roundedRectPath(barX, barY, barW, barH, 4);
+    context.fillStyle = "rgba(223, 246, 251, 0.12)";
+    context.fill();
+
+    if (fillRatio > 0) {
+      roundedRectPath(barX, barY, Math.max(4, barW * fillRatio), barH, 4);
+      context.fillStyle = isLow ? "#ff8a65" : isDashing ? "#9bf1fa" : "#4fd1c5";
+      context.fill();
+    }
+
+    if (!compact) {
+      drawText(
+        isActive ? "SELECTED CELL" : statusTag === "LOW" ? "RECHARGE NEEDED" : "STANDBY",
+        x + pad,
+        y + height - 8,
+        "8px Consolas, monospace",
+        isLow && lowWarningTime > 0 ? "#ffad91" : "#7794a0",
+        "left"
+      );
+    }
+  }
+
+  function drawDualBatteries(width, compact) {
+    const { primary, secondary } = simState.batteries;
+    if (width < 560) {
+      const gap = 8;
+      const gaugeW = (width - 28 - gap) / 2;
+      const gaugeH = 38;
+      const y = 88;
+      drawBatteryGauge("CELL A", "primary", primary, 14, y, gaugeW, gaugeH, true);
+      drawBatteryGauge("CELL B", "secondary", secondary, 14 + gaugeW + gap, y, gaugeW, gaugeH, true);
+    } else {
+      const gaugeW = 152;
+      const gaugeH = 54;
+      const y = 96;
+      drawBatteryGauge("CELL A · PORT", "primary", primary, 22, y, gaugeW, gaugeH, false);
+      drawBatteryGauge("CELL B · STBD", "secondary", secondary, width - gaugeW - 22, y, gaugeW, gaugeH, false);
+    }
+  }
+
   function drawEngineOverlay(width, height) {
     const compact = width < 440;
     drawText("FJORD COMMUTATOR  //  G1538", 22, 26, `${compact ? "10px" : "12px"} Consolas, monospace`, "#74e8f5", "left");
@@ -459,11 +563,29 @@
     if (state === STATES.PLAYING) {
       drawButton("PAUSE Ⅱ", "pause", width - 106, 12, 84, 32, false);
       drawDcStatusIndicator(width, compact);
+      drawDualBatteries(width, compact);
       drawCommutatorRig(width, height);
-      drawButton("FLIP BRUSHES", "flip-brushes", width / 2 - 84, height - 96, 168, 34, !simState.commutator.dcFlowing);
+
+      const activeCharge = simState.batteries[simState.batteries.activeBank];
+      const canDash = simState.batteries.dashRemaining === 0 && activeCharge >= DASH_COST;
+      const dashLabel = simState.batteries.dashRemaining > 0
+        ? "DASHING..."
+        : canDash
+          ? `DASH (-${DASH_COST}%)`
+          : "LOW CHARGE";
+
+      if (compact) {
+        const btnW = (width - 36) / 2;
+        drawButton("FLIP BRUSHES", "flip-brushes", 14, height - 96, btnW, 34, !simState.commutator.dcFlowing);
+        drawButton(dashLabel, "dash", 14 + btnW + 8, height - 96, btnW, 34, canDash);
+      } else {
+        drawButton("FLIP BRUSHES", "flip-brushes", width / 2 - 174, height - 96, 166, 34, !simState.commutator.dcFlowing);
+        drawButton(dashLabel, "dash", width / 2 + 8, height - 96, 166, 34, canDash);
+      }
+
       drawButton("RETURN TO MENU", "menu", compact ? 14 : 22, height - 54, compact ? 126 : 136, 30, false);
       drawText(
-        compact ? "F / TAP RIG · FLIP   |   SPACE · PAUSE" : "F / ENTER / CLICK RIG · FLIP BRUSHES   |   SPACE / ESC · PAUSE   |   M · MENU",
+        compact ? "F · FLIP  |  SHIFT/D · DASH  |  SPACE · PAUSE" : "F / ENTER · FLIP BRUSHES   |   SHIFT / D · DASH   |   1/2/Q · CELL   |   SPACE · PAUSE",
         width / 2,
         height - 14,
         `${compact ? "9px" : "10px"} Consolas, monospace`,
@@ -525,12 +647,71 @@
     return true;
   }
 
+  function selectBatteryBank(bankKey) {
+    if (state !== STATES.PLAYING) return false;
+    if (bankKey !== "primary" && bankKey !== "secondary") return false;
+    simState.batteries.activeBank = bankKey;
+    statusEl.textContent = bankKey === "primary" ? "Cell A (Port) selected." : "Cell B (Starboard) selected.";
+    render();
+    return true;
+  }
+
+  function triggerDash(bankKey = simState.batteries.activeBank) {
+    if (state !== STATES.PLAYING) return false;
+    if (bankKey !== "primary" && bankKey !== "secondary") return false;
+    if (simState.batteries.dashRemaining > 0) return false;
+
+    if (simState.batteries[bankKey] < DASH_COST) {
+      simState.batteries.lowWarningTime = 0.75;
+      statusEl.textContent = "Insufficient battery charge for dash. Maintain direct current to recharge.";
+      render();
+      return false;
+    }
+
+    simState.batteries.dashBank = bankKey;
+    simState.batteries.dashRemaining = DASH_DURATION;
+    simState.batteries.dashCount += 1;
+    statusEl.textContent = `High-speed dash engaged on ${bankKey === "primary" ? "Cell A" : "Cell B"}.`;
+    render();
+    return true;
+  }
+
   function updateSimulationSystems(deltaTime) {
     simState.simulationTime += deltaTime;
-    simState.rotorAngle = (simState.rotorAngle + deltaTime * 1.15) % (Math.PI * 2);
+    const isDashing = simState.batteries.dashRemaining > 0;
+    const rotorRate = isDashing ? 2.4 : 1.15;
+    simState.rotorAngle = (simState.rotorAngle + deltaTime * rotorRate) % (Math.PI * 2);
     simState.commutator.dcFlowing = evaluateCommutatorAlignment();
     if (simState.commutator.dcFlowing) {
       simState.commutator.alignmentTime += deltaTime;
+    }
+
+    if (simState.batteries.lowWarningTime > 0) {
+      simState.batteries.lowWarningTime = Math.max(0, simState.batteries.lowWarningTime - deltaTime);
+    }
+
+    if (isDashing) {
+      const dashStep = Math.min(deltaTime, simState.batteries.dashRemaining);
+      const drain = (DASH_COST / DASH_DURATION) * dashStep;
+      const bank = simState.batteries.dashBank;
+      if (bank) {
+        simState.batteries[bank] = Math.max(0, simState.batteries[bank] - drain);
+      }
+      simState.batteries.dashRemaining = Math.max(0, simState.batteries.dashRemaining - deltaTime);
+      if (simState.batteries.dashRemaining === 0) {
+        simState.batteries.dashBank = null;
+      }
+    } else if (simState.commutator.dcFlowing) {
+      const activeRate = BATTERY_RECOVERY_ACTIVE;
+      const standbyRate = BATTERY_RECOVERY_STANDBY;
+      simState.batteries.primary = Math.min(
+        100,
+        simState.batteries.primary + (simState.batteries.activeBank === "primary" ? activeRate : standbyRate) * deltaTime
+      );
+      simState.batteries.secondary = Math.min(
+        100,
+        simState.batteries.secondary + (simState.batteries.activeBank === "secondary" ? activeRate : standbyRate) * deltaTime
+      );
     }
   }
 
@@ -677,6 +858,9 @@
     else if (action === "menu") returnToMenu();
     else if (action === "restart") transitionTo(STATES.PLAYING);
     else if (action === "flip-brushes") flipBrushes();
+    else if (action === "dash") triggerDash();
+    else if (action === "select-primary") selectBatteryBank("primary");
+    else if (action === "select-secondary") selectBatteryBank("secondary");
   }
 
   function frame(timestamp) {
@@ -788,6 +972,18 @@
       ) {
         event.preventDefault();
         flipBrushes();
+      } else if (state === STATES.PLAYING && (event.key.toLowerCase() === "d" || event.key === "Shift")) {
+        event.preventDefault();
+        triggerDash();
+      } else if (state === STATES.PLAYING && event.key === "1") {
+        event.preventDefault();
+        selectBatteryBank("primary");
+      } else if (state === STATES.PLAYING && event.key === "2") {
+        event.preventDefault();
+        selectBatteryBank("secondary");
+      } else if (state === STATES.PLAYING && event.key.toLowerCase() === "q") {
+        event.preventDefault();
+        selectBatteryBank(simState.batteries.activeBank === "primary" ? "secondary" : "primary");
       }
     } else if ((state === STATES.LEVEL_COMPLETE || state === STATES.GAME_OVER) && event.key === "Escape") {
       event.preventDefault();
@@ -831,6 +1027,8 @@
     resume,
     togglePause,
     flipBrushes,
+    selectBatteryBank,
+    triggerDash,
     returnToMenu,
     resetSimulationState,
     toggleSound,
