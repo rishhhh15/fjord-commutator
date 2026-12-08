@@ -3,8 +3,8 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#0a151d">
-    <meta name="description" content="Fjord Commutator (G1538) — 2D electrical fjord simulation game.">
+    <meta name="theme-color" content="#06131c">
+    <meta name="description" content="Fjord Commutator (G1538) — 2D Arctic electrical fjord simulation game.">
     <title>Fjord Commutator — G1538</title>
     <link rel="stylesheet" href="style.css">
     <script src="game.js" defer></script>
@@ -20,6 +20,16 @@
           </div>
         </div>
         <div class="header-meta">
+          <button
+            class="sound-toggle"
+            id="sound-toggle"
+            type="button"
+            aria-pressed="false"
+            aria-label="Mute sound effects"
+          >
+            <span class="sound-icon" aria-hidden="true">♪</span>
+            <span id="sound-toggle-label">SOUND ON</span>
+          </button>
           <span class="game-code"><span class="status-dot" aria-hidden="true"></span> G1538</span>
         </div>
       </header>
@@ -37,18 +47,22 @@
 
         <div class="menu-overlay" id="menu-overlay">
           <div class="menu-card">
-            <p class="menu-kicker"><span class="kicker-line" aria-hidden="true"></span> G1538 · PHASE 01 FOUNDATION</p>
+            <p class="menu-kicker"><span class="kicker-line" aria-hidden="true"></span> G1538 · ARCTIC FJORD SIMULATION</p>
             <h1 id="game-title">FJORD<br><span>COMMUTATOR</span></h1>
             <p class="menu-description">
               Operate glacier-floe commutator rigs across narrow fjord channels. Flip brush contacts to sustain direct current while managing dual batteries, high-speed dashes, and calving icebergs.
             </p>
             <div class="menu-actions">
               <button class="btn-primary" id="start-button" type="button">
-                <span>Start Simulation</span>
+                <span>START SIMULATION</span>
                 <span class="btn-arrow" aria-hidden="true">→</span>
               </button>
+              <button class="btn-secondary" id="how-to-button" type="button">
+                <span class="btn-icon" aria-hidden="true">?</span>
+                <span>HOW TO PLAY</span>
+              </button>
             </div>
-            <p class="menu-footnote">HTML5 Canvas · Vanilla JavaScript · Local Simulation</p>
+            <p class="menu-footnote">HTML5 Canvas · Vanilla JavaScript · Dual-Battery Rig</p>
           </div>
         </div>
 
@@ -57,8 +71,48 @@
 
       <footer class="site-footer">
         <span>FJORD COMMUTATOR / G1538</span>
-        <span>PHASE 01 — PROJECT FOUNDATION</span>
+        <span>PHASE 02 — MAIN MENU &amp; VISUAL INTERFACE</span>
       </footer>
     </main>
+
+    <dialog class="instructions-dialog" id="instructions-dialog" aria-labelledby="instructions-title">
+      <div class="dialog-header">
+        <span class="dialog-kicker">G1538 · RIG BRIEFING</span>
+        <button class="dialog-close" id="close-instructions-button" type="button" aria-label="Close How to Play">×</button>
+      </div>
+      <h2 id="instructions-title">How to <span>Play</span></h2>
+      <p class="dialog-intro">
+        Keep your glacier-floe rig powered and intact as you navigate narrow Arctic fjord channels.
+      </p>
+      <ol class="instructions-list">
+        <li>
+          <span>01</span>
+          <div>
+            <strong>Flip Brush Contacts</strong>
+            <p>Reposition brushes around each spinning commutator rotor to maintain steady direct current.</p>
+          </div>
+        </li>
+        <li>
+          <span>02</span>
+          <div>
+            <strong>Manage Dual Batteries</strong>
+            <p>Balance power draw between twin battery cells and time high-speed dashes carefully.</p>
+          </div>
+        </li>
+        <li>
+          <span>03</span>
+          <div>
+            <strong>Avoid Calving Icebergs</strong>
+            <p>Steer clear of drifting ice floes and calving hazards across the fjord channel.</p>
+          </div>
+        </li>
+      </ol>
+      <div class="dialog-footer">
+        <button class="btn-primary dialog-done" id="done-instructions-button" type="button">
+          <span>GOT IT</span>
+          <span class="btn-arrow" aria-hidden="true">→</span>
+        </button>
+      </div>
+    </dialog>
   </body>
 </html>
