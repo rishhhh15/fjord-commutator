@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#0a151d">
+    <meta name="description" content="Fjord Commutator (G1538) — 2D electrical fjord simulation game.">
+    <title>Fjord Commutator — G1538</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="game.js" defer></script>
+  </head>
+  <body>
+    <main class="app-shell">
+      <header class="site-header">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">FC</span>
+          <div class="brand-text">
+            <span class="brand-title">FJORD COMMUTATOR</span>
+            <span class="brand-sub">GLACIER-FLOE ELECTRICAL RIG</span>
+          </div>
+        </div>
+        <div class="header-meta">
+          <span class="game-code"><span class="status-dot" aria-hidden="true"></span> G1538</span>
+        </div>
+      </header>
+
+      <section class="stage-shell" id="stage-shell" aria-labelledby="game-title">
+        <canvas
+          id="game-canvas"
+          width="960"
+          height="540"
+          tabindex="-1"
+          aria-label="Fjord Commutator simulation canvas"
+        >
+          Your browser does not support the HTML5 Canvas.
+        </canvas>
+
+        <div class="menu-overlay" id="menu-overlay">
+          <div class="menu-card">
+            <p class="menu-kicker"><span class="kicker-line" aria-hidden="true"></span> G1538 · PHASE 01 FOUNDATION</p>
+            <h1 id="game-title">FJORD<br><span>COMMUTATOR</span></h1>
+            <p class="menu-description">
+              Operate glacier-floe commutator rigs across narrow fjord channels. Flip brush contacts to sustain direct current while managing dual batteries, high-speed dashes, and calving icebergs.
+            </p>
+            <div class="menu-actions">
+              <button class="btn-primary" id="start-button" type="button">
+                <span>Start Simulation</span>
+                <span class="btn-arrow" aria-hidden="true">→</span>
+              </button>
+            </div>
+            <p class="menu-footnote">HTML5 Canvas · Vanilla JavaScript · Local Simulation</p>
+          </div>
+        </div>
+
+        <p class="visually-hidden" id="sim-status" role="status" aria-live="polite"></p>
+      </section>
+
+      <footer class="site-footer">
+        <span>FJORD COMMUTATOR / G1538</span>
+        <span>PHASE 01 — PROJECT FOUNDATION</span>
+      </footer>
+    </main>
+  </body>
+</html>
