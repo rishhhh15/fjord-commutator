@@ -221,11 +221,42 @@ h1 span {
 }
 
 .menu-description {
-  margin: 0 0 1.75rem;
+  margin: 0 0 1.25rem;
   max-width: 480px;
   color: var(--muted);
   font-size: 0.96rem;
   line-height: 1.6;
+}
+
+.level-selector {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  margin-bottom: 1.1rem;
+}
+
+.level-pill {
+  min-height: 34px;
+  padding: 0 0.85rem;
+  border-radius: 999px;
+  border: 1px solid rgb(116 232 245 / 26%);
+  background: rgb(255 255 255 / 4%);
+  color: var(--muted);
+  font: 600 0.68rem var(--mono);
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  transition: border-color 150ms ease, color 150ms ease, background 150ms ease;
+}
+
+.level-pill:hover {
+  border-color: rgb(116 232 245 / 65%);
+  color: var(--ice);
+}
+
+.level-pill.is-selected {
+  border-color: var(--cyan);
+  background: rgb(116 232 245 / 14%);
+  color: var(--cyan);
 }
 
 .menu-actions {

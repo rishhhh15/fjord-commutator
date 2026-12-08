@@ -8,6 +8,8 @@
   const instructionsDialog = document.getElementById("instructions-dialog");
   const closeInstructionsButton = document.getElementById("close-instructions-button");
   const doneInstructionsButton = document.getElementById("done-instructions-button");
+  const level1Button = document.getElementById("level-1-button");
+  const level2Button = document.getElementById("level-2-button");
   const statusEl = document.getElementById("sim-status");
 
   if (
@@ -58,6 +60,26 @@
   const DASH_PEAK_SPEED = 1.65;
   const NORMAL_ACCEL = 3.6;
   const NORMAL_DAMPING = 7.0;
+  const LEVELS = Object.freeze({
+    1: Object.freeze({
+      number: 1,
+      name: "FJORD CHANNEL",
+      spawnInterval: 3.2,
+      icebergSpeed: 0.24,
+      warningDuration: 1.25,
+      maxActive: 2,
+      penaltyDrain: 18,
+    }),
+    2: Object.freeze({
+      number: 2,
+      name: "GLACIER SURGE",
+      spawnInterval: 2.0,
+      icebergSpeed: 0.36,
+      warningDuration: 0.95,
+      maxActive: 4,
+      penaltyDrain: 24,
+    }),
+  });
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   const iceMotes = Array.from({ length: 24 }, (_, index) => ({
@@ -108,11 +130,20 @@
         dashCount: 0,
         lowWarningTime: 0,
       },
-      icebergs: { ready: false, activeCount: 0 },
+      icebergs: {
+        ready: true,
+        spawnTimer: 1.3,
+        nextId: 1,
+        activeCount: 0,
+        collisionCount: 0,
+        invulnerableRemaining: 0,
+        items: [],
+      },
     };
   }
 
   let state = STATES.MENU;
+  let selectedLevel = 1;
   let simState = createInitialSimulationState();
   let soundMuted = false;
   let elapsedTime = 0;
@@ -380,6 +411,63 @@
     context.restore();
   }
 
+  function getIcebergScreenPosition(iceberg, bounds) {
+    const x = bounds.channelLeft + 26 + iceberg.normX * Math.max(1, bounds.channelRight - bounds.channelLeft - 52);
+    const y = bounds.channelTop + iceberg.normY * Math.max(1, bounds.channelBottom - bounds.channelTop);
+    const radius = Math.min(bounds.channelRight - bounds.channelLeft, bounds.channelBottom - bounds.channelTop) * iceberg.radiusNorm;
+    return { x, y, radius };
+  }
+
+  function drawIcebergHazards(width, height) {
+    const bounds = getChannelBounds(width, height);
+    simState.icebergs.items.forEach((iceberg) => {
+      const { x, y, radius } = getIcebergScreenPosition(iceberg, bounds);
+      if (iceberg.warningRemaining > 0) {
+        const pulse = 0.55 + 0.45 * Math.sin(elapsedTime * 12);
+        const warnY = bounds.channelTop + 14;
+        context.save();
+        context.setLineDash([4, 5]);
+        context.strokeStyle = `rgba(245, 166, 91, ${0.28 * pulse})`;
+        context.lineWidth = 1.2;
+        context.beginPath();
+        context.moveTo(x, warnY + 10);
+        context.lineTo(x, bounds.channelBottom);
+        context.stroke();
+        context.setLineDash([]);
+
+        context.beginPath();
+        context.moveTo(x, warnY - 9);
+        context.lineTo(x + 9, warnY + 7);
+        context.lineTo(x - 9, warnY + 7);
+        context.closePath();
+        context.fillStyle = `rgba(245, 166, 91, ${0.75 * pulse})`;
+        context.fill();
+        drawText("!", x, warnY + 2, "700 10px Consolas, monospace", "#061620");
+        context.restore();
+        return;
+      }
+
+      context.save();
+      context.translate(x, y);
+      context.rotate(iceberg.rotation);
+      context.beginPath();
+      iceberg.vertices.forEach((scale, idx) => {
+        const angle = (idx / iceberg.vertices.length) * Math.PI * 2;
+        const px = Math.cos(angle) * radius * scale;
+        const py = Math.sin(angle) * radius * scale;
+        if (idx === 0) context.moveTo(px, py);
+        else context.lineTo(px, py);
+      });
+      context.closePath();
+      context.fillStyle = "rgba(218, 244, 252, 0.28)";
+      context.fill();
+      context.strokeStyle = "#9bf1fa";
+      context.lineWidth = 1.6;
+      context.stroke();
+      context.restore();
+    });
+  }
+
   function drawCommutatorRig(width, height) {
     const { centerX, centerY, radius, hitRadius, compact, bounds } = getRigGeometry(width, height);
     const { brushPolarity, dcFlowing } = simState.commutator;
@@ -631,13 +719,17 @@
 
   function drawEngineOverlay(width, height) {
     const compact = width < 440;
-    drawText("FJORD COMMUTATOR  //  G1538", 22, 26, `${compact ? "10px" : "12px"} Consolas, monospace`, "#74e8f5", "left");
+    if (state !== STATES.PLAYING) {
+      drawText("FJORD COMMUTATOR  //  G1538", 22, 26, `${compact ? "10px" : "12px"} Consolas, monospace`, "#74e8f5", "left");
+    }
 
     if (state === STATES.PLAYING) {
+      drawText(`LVL ${selectedLevel} · ${LEVELS[selectedLevel].name}`, 22, 26, `${compact ? "10px" : "11px"} Consolas, monospace`, "#74e8f5", "left");
       drawButton("PAUSE Ⅱ", "pause", width - 106, 12, 84, 32, false);
       drawDcStatusIndicator(width, compact);
       drawDualBatteries(width, compact);
       drawChannelBoundaries(width, height);
+      drawIcebergHazards(width, height);
       drawCommutatorRig(width, height);
 
       const activeCharge = simState.batteries[simState.batteries.activeBank];
@@ -849,10 +941,82 @@
     rig.speedRatio = Math.min(1, Math.hypot(rig.vx, rig.vy) / DASH_PEAK_SPEED);
   }
 
+  function spawnIceberg(levelConfig) {
+    const id = simState.icebergs.nextId++;
+    const normX = 0.12 + ((id * 0.37 + simState.simulationTime * 0.19) % 0.76);
+    const vertices = Array.from({ length: 6 }, (_, idx) => 0.78 + (((id + idx * 3) % 5) * 0.08));
+    simState.icebergs.items.push({
+      id,
+      normX,
+      normY: -0.05,
+      radiusNorm: levelConfig.number === 2 ? 0.072 : 0.062,
+      warningRemaining: levelConfig.warningDuration,
+      speed: levelConfig.icebergSpeed,
+      rotation: (id * 0.7) % (Math.PI * 2),
+      vertices,
+    });
+    simState.icebergs.activeCount = simState.icebergs.items.length;
+  }
+
+  function updateIcebergHazards(deltaTime) {
+    const levelConfig = LEVELS[selectedLevel];
+    const iceState = simState.icebergs;
+    if (iceState.invulnerableRemaining > 0) {
+      iceState.invulnerableRemaining = Math.max(0, iceState.invulnerableRemaining - deltaTime);
+    }
+
+    iceState.spawnTimer -= deltaTime;
+    if (iceState.spawnTimer <= 0) {
+      if (iceState.items.length < levelConfig.maxActive) {
+        spawnIceberg(levelConfig);
+      }
+      iceState.spawnTimer = levelConfig.spawnInterval;
+    }
+
+    const bounds = canvas.getBoundingClientRect();
+    const rigGeom = getRigGeometry(bounds.width, bounds.height);
+    const channelBounds = rigGeom.bounds;
+
+    for (let i = iceState.items.length - 1; i >= 0; i -= 1) {
+      const iceberg = iceState.items[i];
+      if (iceberg.warningRemaining > 0) {
+        iceberg.warningRemaining = Math.max(0, iceberg.warningRemaining - deltaTime);
+        continue;
+      }
+
+      iceberg.normY += iceberg.speed * deltaTime;
+      iceberg.rotation = (iceberg.rotation + deltaTime * 0.35) % (Math.PI * 2);
+
+      const icePos = getIcebergScreenPosition(iceberg, channelBounds);
+      const dx = rigGeom.centerX - icePos.x;
+      const dy = rigGeom.centerY - icePos.y;
+      const hitDist = rigGeom.radius * 0.85 + icePos.radius * 0.85;
+      if (iceState.invulnerableRemaining === 0 && Math.hypot(dx, dy) < hitDist) {
+        iceState.invulnerableRemaining = 1.0;
+        iceState.collisionCount += 1;
+        const bank = simState.batteries.activeBank;
+        simState.batteries[bank] = Math.max(0, simState.batteries[bank] - levelConfig.penaltyDrain);
+        if (simState.batteries[bank] <= LOW_BATTERY_THRESHOLD) {
+          simState.batteries.lowWarningTime = 0.75;
+        }
+        const pushLen = Math.max(1, Math.hypot(dx, dy));
+        simState.rig.vx = (dx / pushLen) * 0.65;
+        simState.rig.vy = (dy / pushLen) * 0.65;
+        statusEl.textContent = `Iceberg collision! ${levelConfig.penaltyDrain}% battery surge drain.`;
+      }
+
+      if (iceberg.normY > 1.15) {
+        iceState.items.splice(i, 1);
+      }
+    }
+    iceState.activeCount = iceState.items.length;
+  }
+
   function updateSimulationSystems(deltaTime) {
     simState.simulationTime += deltaTime;
     const isDashing = simState.batteries.dashRemaining > 0;
     updateRigMovement(deltaTime, isDashing);
+    updateIcebergHazards(deltaTime);
 
     const rotorRate = isDashing ? 2.4 : 1.15;
     simState.rotorAngle = (simState.rotorAngle + deltaTime * rotorRate) % (Math.PI * 2);
@@ -972,6 +1136,19 @@
     return true;
   }
 
+  function selectLevel(levelNumber) {
+    if (!LEVELS[levelNumber]) return false;
+    selectedLevel = levelNumber;
+    if (level1Button && level2Button) {
+      level1Button.classList.toggle("is-selected", selectedLevel === 1);
+      level1Button.setAttribute("aria-pressed", String(selectedLevel === 1));
+      level2Button.classList.toggle("is-selected", selectedLevel === 2);
+      level2Button.setAttribute("aria-pressed", String(selectedLevel === 2));
+    }
+    statusEl.textContent = `Level ${selectedLevel} (${LEVELS[selectedLevel].name}) selected.`;
+    return true;
+  }
+
   function startSimulation() {
     if (instructionsDialog.open) closeInstructions();
     return transitionTo(STATES.PLAYING);
@@ -1060,6 +1237,11 @@
 
   soundToggleButton.addEventListener("click", toggleSound);
   updateSoundToggleUI();
+
+  if (level1Button && level2Button) {
+    level1Button.addEventListener("click", () => selectLevel(1));
+    level2Button.addEventListener("click", () => selectLevel(2));
+  }
 
   startButton.addEventListener("click", startSimulation);
   howToButton.addEventListener("click", openInstructions);
@@ -1195,6 +1377,8 @@
   window.FjordCommutator = Object.freeze({
     states: STATES,
     getState: () => state,
+    getLevel: () => selectedLevel,
+    selectLevel,
     isSoundMuted: () => soundMuted,
     transitionTo,
     startSimulation,
@@ -1221,7 +1405,13 @@
       }),
       commutator: Object.freeze({ ...simState.commutator }),
       batteries: Object.freeze({ ...simState.batteries }),
-      icebergs: Object.freeze({ ...simState.icebergs }),
+      icebergs: Object.freeze({
+        ready: simState.icebergs.ready,
+        activeCount: simState.icebergs.activeCount,
+        collisionCount: simState.icebergs.collisionCount,
+        invulnerableRemaining: simState.icebergs.invulnerableRemaining,
+        items: simState.icebergs.items.map((item) => Object.freeze({ ...item })),
+      }),
     }),
     getInputSnapshot: () => Object.freeze({
       pointer: Object.freeze({ ...pointerState }),
