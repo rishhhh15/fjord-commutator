@@ -6,25 +6,18 @@ A 2D electrical simulation game built with HTML5 Canvas, vanilla JavaScript, and
 
 Players operate glacier-floe commutator rigs across narrow fjord channels. They flip brush contacts around each unit to maintain direct current as rotors spin, while managing dual batteries, high-speed dashes, and calving iceberg hazards.
 
-## Current Progress (Phase 05 — Dual-Battery System)
+## Current Progress (Phase 06 — Dash Movement & Physics)
 
 - **Phase 01 — Project Foundation**: Responsive HTML5 Canvas, `index.html`, `style.css`, `game.js`, and initial `MENU` -> placeholder flow.
 - **Phase 02 — Main Menu & Visual Interface**: Arctic/Fjord visual theme, glacier horizon, drifting ice floes, **HOW TO PLAY** briefing dialog, and **SOUND ON / OFF** toggle UI.
-- **Phase 03 — Canvas Engine & Game-State System**:
-  - Centralized state machine (`MENU`, `PLAYING`, `PAUSED`, `LEVEL_COMPLETE`, `GAME_OVER`) with validated transitions via `transitionTo()`.
-  - `requestAnimationFrame` loop with clamped delta-time (`MAX_DELTA_TIME = 0.05s`) and separated `update(deltaTime)` and `render()` passes.
-  - Responsive Canvas sizing scaled by `window.devicePixelRatio`.
-  - Keyboard and pointer input tracking with pause/resume (`pause()`, `resume()`, `togglePause()`).
-- **Phase 04 — Core Commutator Mechanics**:
-  - Visual split-ring commutator rig on Canvas with continuous rotor rotation during `PLAYING`, positive (`+`) and negative (`-`) rotor segments, and two stationary brush contacts.
-  - Brush-flipping controls via mouse click/touch on the rig or **FLIP BRUSHES** button, plus keyboard (`F`, `Enter`, or Arrow keys).
-  - Live direct-current alignment logic (`dcFlowing`) with animated DC output bus leads and **DC OUTPUT: FLOWING** / **DC INTERRUPTED — FLIP BRUSHES** status indicator.
-- **Phase 05 — Dual-Battery System**:
-  - Two independent battery gauges (**CELL A · PORT** and **CELL B · STBD**) rendered on the Canvas HUD with responsive desktop and mobile layouts.
-  - Controlled high-speed dash (`Shift`, `D`, or **DASH** button) that smoothly consumes `30%` charge from the selected cell over `0.45s`.
-  - Insufficient-charge guard preventing dashes below `30%` with low-battery visual feedback (`<= 25%` warning state).
-  - Independent battery recovery while direct current is flowing (`dcFlowing`), and complete freeze of consumption/recovery when paused.
-  - Cell selection via `1`, `2`, `Q`, or clicking/tapping either battery gauge.
+- **Phase 03 — Canvas Engine & Game-State System**: Centralized state machine (`MENU`, `PLAYING`, `PAUSED`, `LEVEL_COMPLETE`, `GAME_OVER`), clamped delta-time `requestAnimationFrame` loop, DPR scaling, and pause/resume.
+- **Phase 04 — Core Commutator Mechanics**: Split-ring commutator rig on Canvas, continuous rotor animation, brush-flip controls (`F`, `Enter`, or clicking/tapping the rig), and live DC alignment status.
+- **Phase 05 — Dual-Battery System**: Independent **CELL A · PORT** and **CELL B · STBD** gauges, controlled dash consumption (`30%` over `0.45s`), insufficient-charge protection, and DC-powered battery recovery.
+- **Phase 06 — Dash Movement & Physics**:
+  - Smooth directional movement across the fjord channel using `WASD` / Arrow keys or pointer/touch steering.
+  - High-speed dash (`Shift`, `E`, or **DASH** button) with acceleration/deceleration curve, wake trail animation, and proportional battery drain.
+  - Playable channel boundary clamping and dashed channel-wall indicators.
+  - Complete freeze of movement, dash physics, rotor rotation, and battery consumption when paused.
 
 ## Project Structure
 

@@ -54,6 +54,10 @@
   const LOW_BATTERY_THRESHOLD = 25;
   const BATTERY_RECOVERY_ACTIVE = 7;
   const BATTERY_RECOVERY_STANDBY = 4;
+  const NORMAL_MAX_SPEED = 0.52;
+  const DASH_PEAK_SPEED = 1.65;
+  const NORMAL_ACCEL = 3.6;
+  const NORMAL_DAMPING = 7.0;
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   const iceMotes = Array.from({ length: 24 }, (_, index) => ({
@@ -75,6 +79,18 @@
     return {
       simulationTime: 0,
       rotorAngle: 0,
+      rig: {
+        normX: 0.5,
+        normY: 0.5,
+        vx: 0,
+        vy: 0,
+        facingX: 1,
+        facingY: 0,
+        dashDirX: 1,
+        dashDirY: 0,
+        speedRatio: 0,
+        trail: [],
+      },
       commutator: {
         ready: true,
         brushPolarity: 1,
@@ -309,26 +325,83 @@
     }
   }
 
-  function getRigGeometry(width, height) {
-    const compact = width < 480;
-    const radius = Math.max(46, Math.min(width, height) * (compact ? 0.145 : 0.19));
+  function getChannelBounds(width, height) {
+    const compact = width < 560;
+    const radius = Math.max(34, Math.min(width, height) * (compact ? 0.115 : 0.135));
+    const marginX = compact ? 16 : 44;
+    const topY = compact ? 136 : 158;
+    const bottomY = height - 108;
+    const padX = radius + 24;
+    const padY = radius + 10;
+    const minX = marginX + padX;
+    const maxX = Math.max(minX, width - marginX - padX);
+    const minY = topY + padY;
+    const maxY = Math.max(minY, bottomY - padY);
     return {
-      centerX: width * 0.5,
-      centerY: height * (compact ? 0.56 : 0.52),
-      radius,
-      hitRadius: radius + 34,
       compact,
+      radius,
+      channelLeft: marginX,
+      channelRight: width - marginX,
+      channelTop: topY,
+      channelBottom: bottomY,
+      minX,
+      maxX,
+      minY,
+      maxY,
     };
   }
 
+  function getRigGeometry(width, height) {
+    const bounds = getChannelBounds(width, height);
+    const centerX = bounds.minX + simState.rig.normX * (bounds.maxX - bounds.minX);
+    const centerY = bounds.minY + simState.rig.normY * (bounds.maxY - bounds.minY);
+    return {
+      centerX,
+      centerY,
+      radius: bounds.radius,
+      hitRadius: bounds.radius + 28,
+      compact: bounds.compact,
+      bounds,
+    };
+  }
+
+  function drawChannelBoundaries(width, height) {
+    const { channelLeft, channelRight, channelTop, channelBottom } = getChannelBounds(width, height);
+    context.save();
+    context.strokeStyle = "rgba(116, 232, 245, 0.18)";
+    context.lineWidth = 1.5;
+    context.setLineDash([6, 6]);
+    context.beginPath();
+    context.moveTo(channelLeft, channelTop);
+    context.lineTo(channelLeft, channelBottom);
+    context.moveTo(channelRight, channelTop);
+    context.lineTo(channelRight, channelBottom);
+    context.stroke();
+    context.restore();
+  }
+
   function drawCommutatorRig(width, height) {
-    const { centerX, centerY, radius, hitRadius, compact } = getRigGeometry(width, height);
+    const { centerX, centerY, radius, hitRadius, compact, bounds } = getRigGeometry(width, height);
     const { brushPolarity, dcFlowing } = simState.commutator;
     const leftIsPositive = brushPolarity === -1;
     const rightIsPositive = brushPolarity === 1;
     const leftColor = leftIsPositive ? "#74e8f5" : "#f5a65b";
     const rightColor = rightIsPositive ? "#74e8f5" : "#f5a65b";
     const wireColor = dcFlowing ? "#74e8f5" : "#ff8a65";
+
+    // Draw dash wake trail behind the rig
+    if (!reduceMotion && simState.rig.trail.length > 0) {
+      simState.rig.trail.forEach((point, index) => {
+        const tx = bounds.minX + point.normX * (bounds.maxX - bounds.minX);
+        const ty = bounds.minY + point.normY * (bounds.maxY - bounds.minY);
+        const alpha = ((index + 1) / (simState.rig.trail.length + 1)) * 0.28;
+        context.beginPath();
+        context.arc(tx, ty, radius * (0.72 + index * 0.04), 0, Math.PI * 2);
+        context.strokeStyle = `rgba(116, 232, 245, ${alpha})`;
+        context.lineWidth = 2;
+        context.stroke();
+      });
+    }
 
     // Register clickable rig hit area
     hitAreas.push({
@@ -343,7 +416,7 @@
     context.translate(centerX, centerY);
 
     // DC bus leads extending from left and right brushes
-    const leadLength = compact ? 38 : 68;
+    const leadLength = compact ? 22 : 34;
     context.save();
     context.strokeStyle = wireColor;
     context.lineWidth = 3;
@@ -564,6 +637,7 @@
       drawButton("PAUSE Ⅱ", "pause", width - 106, 12, 84, 32, false);
       drawDcStatusIndicator(width, compact);
       drawDualBatteries(width, compact);
+      drawChannelBoundaries(width, height);
       drawCommutatorRig(width, height);
 
       const activeCharge = simState.batteries[simState.batteries.activeBank];
@@ -585,7 +659,7 @@
 
       drawButton("RETURN TO MENU", "menu", compact ? 14 : 22, height - 54, compact ? 126 : 136, 30, false);
       drawText(
-        compact ? "F · FLIP  |  SHIFT/D · DASH  |  SPACE · PAUSE" : "F / ENTER · FLIP BRUSHES   |   SHIFT / D · DASH   |   1/2/Q · CELL   |   SPACE · PAUSE",
+        compact ? "WASD/ARROWS · MOVE  |  F · FLIP  |  SHIFT · DASH" : "WASD / ARROWS · MOVE   |   F · FLIP BRUSHES   |   SHIFT / E · DASH   |   SPACE · PAUSE",
         width / 2,
         height - 14,
         `${compact ? "9px" : "10px"} Consolas, monospace`,
@@ -656,6 +730,34 @@
     return true;
   }
 
+  function getMovementInputVector() {
+    let dx = 0;
+    let dy = 0;
+    if (inputKeys.has("ArrowLeft") || inputKeys.has("KeyA")) dx -= 1;
+    if (inputKeys.has("ArrowRight") || inputKeys.has("KeyD")) dx += 1;
+    if (inputKeys.has("ArrowUp") || inputKeys.has("KeyW")) dy -= 1;
+    if (inputKeys.has("ArrowDown") || inputKeys.has("KeyS")) dy += 1;
+
+    if (dx === 0 && dy === 0 && pointerState.isDown && pointerState.active) {
+      const bounds = canvas.getBoundingClientRect();
+      const { centerX, centerY } = getRigGeometry(bounds.width, bounds.height);
+      const px = pointerState.x - centerX;
+      const py = pointerState.y - centerY;
+      const dist = Math.hypot(px, py);
+      if (dist > 14) {
+        dx = px / dist;
+        dy = py / dist;
+      }
+    }
+
+    const length = Math.hypot(dx, dy);
+    if (length > 1) {
+      dx /= length;
+      dy /= length;
+    }
+    return { x: dx, y: dy };
+  }
+
   function triggerDash(bankKey = simState.batteries.activeBank) {
     if (state !== STATES.PLAYING) return false;
     if (bankKey !== "primary" && bankKey !== "secondary") return false;
@@ -668,6 +770,17 @@
       return false;
     }
 
+    const moveVec = getMovementInputVector();
+    if (Math.hypot(moveVec.x, moveVec.y) > 0.1) {
+      simState.rig.dashDirX = moveVec.x;
+      simState.rig.dashDirY = moveVec.y;
+      simState.rig.facingX = moveVec.x;
+      simState.rig.facingY = moveVec.y;
+    } else {
+      simState.rig.dashDirX = simState.rig.facingX;
+      simState.rig.dashDirY = simState.rig.facingY;
+    }
+
     simState.batteries.dashBank = bankKey;
     simState.batteries.dashRemaining = DASH_DURATION;
     simState.batteries.dashCount += 1;
@@ -676,9 +789,71 @@
     return true;
   }
 
+  function updateRigMovement(deltaTime, isDashing) {
+    const rig = simState.rig;
+    const moveVec = getMovementInputVector();
+    if (Math.hypot(moveVec.x, moveVec.y) > 0.05) {
+      rig.facingX = moveVec.x;
+      rig.facingY = moveVec.y;
+    }
+
+    if (isDashing) {
+      const progress = 1 - simState.batteries.dashRemaining / DASH_DURATION;
+      let dashCurve = 1;
+      if (progress < 0.22) {
+        dashCurve = 0.45 + (progress / 0.22) * 0.55;
+      } else if (progress > 0.72) {
+        dashCurve = 1 - ((progress - 0.72) / 0.28) * 0.55;
+      }
+      const speed = DASH_PEAK_SPEED * dashCurve;
+      rig.vx = rig.dashDirX * speed;
+      rig.vy = rig.dashDirY * speed;
+      rig.trail.push({ normX: rig.normX, normY: rig.normY });
+      if (rig.trail.length > 6) rig.trail.shift();
+    } else {
+      if (rig.trail.length > 0) rig.trail.shift();
+      if (Math.hypot(moveVec.x, moveVec.y) > 0.05) {
+        const targetVx = moveVec.x * NORMAL_MAX_SPEED;
+        const targetVy = moveVec.y * NORMAL_MAX_SPEED;
+        const blend = Math.min(1, deltaTime * NORMAL_ACCEL * 2.5);
+        rig.vx += (targetVx - rig.vx) * blend;
+        rig.vy += (targetVy - rig.vy) * blend;
+      } else {
+        const damping = Math.exp(-NORMAL_DAMPING * deltaTime);
+        rig.vx *= damping;
+        rig.vy *= damping;
+        if (Math.abs(rig.vx) < 0.005) rig.vx = 0;
+        if (Math.abs(rig.vy) < 0.005) rig.vy = 0;
+      }
+    }
+
+    rig.normX += rig.vx * deltaTime;
+    rig.normY += rig.vy * deltaTime;
+
+    if (rig.normX <= 0) {
+      rig.normX = 0;
+      if (rig.vx < 0) rig.vx = 0;
+    } else if (rig.normX >= 1) {
+      rig.normX = 1;
+      if (rig.vx > 0) rig.vx = 0;
+    }
+
+    if (rig.normY <= 0) {
+      rig.normY = 0;
+      if (rig.vy < 0) rig.vy = 0;
+    } else if (rig.normY >= 1) {
+      rig.normY = 1;
+      if (rig.vy > 0) rig.vy = 0;
+    }
+
+    rig.speedRatio = Math.min(1, Math.hypot(rig.vx, rig.vy) / DASH_PEAK_SPEED);
+  }
+
   function updateSimulationSystems(deltaTime) {
     simState.simulationTime += deltaTime;
     const isDashing = simState.batteries.dashRemaining > 0;
+    updateRigMovement(deltaTime, isDashing);
+
     const rotorRate = isDashing ? 2.4 : 1.15;
     simState.rotorAngle = (simState.rotorAngle + deltaTime * rotorRate) % (Math.PI * 2);
     simState.commutator.dcFlowing = evaluateCommutatorAlignment();
@@ -963,18 +1138,18 @@
         returnToMenu();
       } else if (
         state === STATES.PLAYING &&
-        (event.key.toLowerCase() === "f" ||
-          event.key === "Enter" ||
-          event.key === "ArrowLeft" ||
-          event.key === "ArrowRight" ||
-          event.key === "ArrowUp" ||
-          event.key === "ArrowDown")
+        (event.key.toLowerCase() === "f" || event.key === "Enter")
       ) {
         event.preventDefault();
         flipBrushes();
-      } else if (state === STATES.PLAYING && (event.key.toLowerCase() === "d" || event.key === "Shift")) {
+      } else if (state === STATES.PLAYING && (event.key.toLowerCase() === "e" || event.key === "Shift")) {
         event.preventDefault();
         triggerDash();
+      } else if (
+        state === STATES.PLAYING &&
+        ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)
+      ) {
+        event.preventDefault();
       } else if (state === STATES.PLAYING && event.key === "1") {
         event.preventDefault();
         selectBatteryBank("primary");
@@ -1037,6 +1212,13 @@
     getSimulationSnapshot: () => Object.freeze({
       simulationTime: simState.simulationTime,
       rotorAngle: simState.rotorAngle,
+      rig: Object.freeze({
+        normX: simState.rig.normX,
+        normY: simState.rig.normY,
+        vx: simState.rig.vx,
+        vy: simState.rig.vy,
+        speedRatio: simState.rig.speedRatio,
+      }),
       commutator: Object.freeze({ ...simState.commutator }),
       batteries: Object.freeze({ ...simState.batteries }),
       icebergs: Object.freeze({ ...simState.icebergs }),
