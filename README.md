@@ -6,7 +6,7 @@ A 2D electrical simulation game built with HTML5 Canvas, vanilla JavaScript, and
 
 Players operate glacier-floe commutator rigs across narrow fjord channels. They flip brush contacts around each unit to maintain direct current as rotors spin, while managing dual batteries, high-speed dashes, and calving iceberg hazards.
 
-## Current Progress (Phase 03 — Canvas Engine & Game-State System)
+## Current Progress (Phase 04 — Core Commutator Mechanics)
 
 - **Phase 01 — Project Foundation**: Responsive HTML5 Canvas, `index.html`, `style.css`, `game.js`, and initial `MENU` -> placeholder flow.
 - **Phase 02 — Main Menu & Visual Interface**: Arctic/Fjord visual theme, glacier horizon, drifting ice floes, **HOW TO PLAY** briefing dialog, and **SOUND ON / OFF** toggle UI.
@@ -14,9 +14,11 @@ Players operate glacier-floe commutator rigs across narrow fjord channels. They 
   - Centralized state machine (`MENU`, `PLAYING`, `PAUSED`, `LEVEL_COMPLETE`, `GAME_OVER`) with validated transitions via `transitionTo()`.
   - `requestAnimationFrame` loop with clamped delta-time (`MAX_DELTA_TIME = 0.05s`) and separated `update(deltaTime)` and `render()` passes.
   - Responsive Canvas sizing scaled by `window.devicePixelRatio`.
-  - Keyboard (`Escape`, `Space`, `P`, `M`) and pointer (`pointermove`, `pointerdown`, `pointerup`, `pointercancel`) input tracking.
-  - Pause/resume (`pause()`, `resume()`, `togglePause()`) that freezes simulation time and rotor motion while paused.
-  - Prepared state hooks (`commutator`, `batteries`, `icebergs`) for upcoming gameplay phases.
+  - Keyboard and pointer input tracking with pause/resume (`pause()`, `resume()`, `togglePause()`).
+- **Phase 04 — Core Commutator Mechanics**:
+  - Visual split-ring commutator rig on Canvas with continuous rotor rotation during `PLAYING`, positive (`+`) and negative (`-`) rotor segments, and two stationary brush contacts.
+  - Brush-flipping controls via mouse click/touch on the rig or **FLIP BRUSHES** button, plus keyboard (`F`, `Enter`, or Arrow keys).
+  - Live direct-current alignment logic (`dcFlowing`) with animated DC output bus leads, color/glow feedback, and a top **DC OUTPUT: FLOWING** / **DC INTERRUPTED — FLIP BRUSHES** status indicator.
 
 ## Project Structure
 

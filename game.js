@@ -70,7 +70,13 @@
     return {
       simulationTime: 0,
       rotorAngle: 0,
-      commutator: { ready: false, brushAngle: 0 },
+      commutator: {
+        ready: true,
+        brushPolarity: 1,
+        dcFlowing: true,
+        flipCount: 0,
+        alignmentTime: 0,
+      },
       batteries: { ready: false, primary: 100, secondary: 100 },
       icebergs: { ready: false, activeCount: 0 },
     };
@@ -243,47 +249,207 @@
       context.fill();
     });
 
-    const centerX = state === STATES.MENU ? width * 0.78 : width * 0.5;
-    const centerY = state === STATES.MENU ? height * 0.49 : height * 0.54;
-    const radius = Math.min(width, height) * (state === STATES.MENU ? 0.21 : 0.18);
+    // Decorative commutator rotor preview on the main menu only
+    if (state === STATES.MENU) {
+      const centerX = width * 0.78;
+      const centerY = height * 0.49;
+      const radius = Math.min(width, height) * 0.21;
+
+      context.save();
+      context.translate(centerX, centerY);
+
+      context.beginPath();
+      context.arc(0, 0, radius, 0, Math.PI * 2);
+      context.strokeStyle = "rgba(116, 232, 245, 0.32)";
+      context.lineWidth = 2;
+      context.stroke();
+
+      context.strokeStyle = "#f5a65b";
+      context.lineWidth = 4;
+      context.beginPath();
+      context.arc(0, 0, radius + 8, -0.32, 0.32);
+      context.stroke();
+      context.beginPath();
+      context.arc(0, 0, radius + 8, Math.PI - 0.32, Math.PI + 0.32);
+      context.stroke();
+
+      context.rotate(reduceMotion ? 0.4 : simState.rotorAngle);
+      for (let i = 0; i < 4; i += 1) {
+        const a = (i * Math.PI) / 2;
+        context.beginPath();
+        context.moveTo(Math.cos(a) * 14, Math.sin(a) * 14);
+        context.lineTo(Math.cos(a) * (radius - 10), Math.sin(a) * (radius - 10));
+        context.strokeStyle = i % 2 === 0 ? "rgba(116, 232, 245, 0.78)" : "rgba(79, 209, 197, 0.78)";
+        context.lineWidth = 3;
+        context.stroke();
+      }
+
+      context.beginPath();
+      context.arc(0, 0, 14, 0, Math.PI * 2);
+      context.fillStyle = "#102b3a";
+      context.fill();
+      context.strokeStyle = "#74e8f5";
+      context.lineWidth = 2;
+      context.stroke();
+      context.restore();
+    }
+  }
+
+  function getRigGeometry(width, height) {
+    const compact = width < 480;
+    const radius = Math.max(54, Math.min(width, height) * (compact ? 0.165 : 0.195));
+    return {
+      centerX: width * 0.5,
+      centerY: height * (compact ? 0.50 : 0.52),
+      radius,
+      hitRadius: radius + 36,
+      compact,
+    };
+  }
+
+  function drawCommutatorRig(width, height) {
+    const { centerX, centerY, radius, hitRadius, compact } = getRigGeometry(width, height);
+    const { brushPolarity, dcFlowing } = simState.commutator;
+    const leftIsPositive = brushPolarity === -1;
+    const rightIsPositive = brushPolarity === 1;
+    const leftColor = leftIsPositive ? "#74e8f5" : "#f5a65b";
+    const rightColor = rightIsPositive ? "#74e8f5" : "#f5a65b";
+    const wireColor = dcFlowing ? "#74e8f5" : "#ff8a65";
+
+    // Register clickable rig hit area
+    hitAreas.push({
+      action: "flip-brushes",
+      x: centerX - hitRadius,
+      y: centerY - hitRadius,
+      width: hitRadius * 2,
+      height: hitRadius * 2,
+    });
 
     context.save();
     context.translate(centerX, centerY);
 
+    // DC bus leads extending from left and right brushes
+    const leadLength = compact ? 38 : 68;
+    context.save();
+    context.strokeStyle = wireColor;
+    context.lineWidth = 3;
+    if (dcFlowing && !reduceMotion) {
+      context.setLineDash([8, 6]);
+      context.lineDashOffset = -simState.simulationTime * 42;
+    }
     context.beginPath();
-    context.arc(0, 0, radius, 0, Math.PI * 2);
-    context.strokeStyle = "rgba(116, 232, 245, 0.32)";
+    context.moveTo(-(radius + 22), 0);
+    context.lineTo(-(radius + 22 + leadLength), 0);
+    context.moveTo(radius + 22, 0);
+    context.lineTo(radius + 22 + leadLength, 0);
+    context.stroke();
+    context.restore();
+
+    // Outer rig housing ring
+    context.beginPath();
+    context.arc(0, 0, radius + 16, 0, Math.PI * 2);
+    context.strokeStyle = dcFlowing ? "rgba(116, 232, 245, 0.34)" : "rgba(255, 138, 101, 0.58)";
     context.lineWidth = 2;
     context.stroke();
 
+    // Rotating split-ring commutator + armature
+    context.save();
+    context.rotate(simState.rotorAngle);
+
+    const gap = 0.14;
+    // Positive (+) split-ring half (centered at angle 0 in local rotor space)
+    context.beginPath();
+    context.arc(0, 0, radius, -Math.PI / 2 + gap, Math.PI / 2 - gap);
+    context.strokeStyle = "#74e8f5";
+    context.lineWidth = compact ? 10 : 12;
+    context.stroke();
+
+    // Negative (-) split-ring half (centered at angle PI in local rotor space)
+    context.beginPath();
+    context.arc(0, 0, radius, Math.PI / 2 + gap, (Math.PI * 3) / 2 - gap);
     context.strokeStyle = "#f5a65b";
-    context.lineWidth = 4;
-    context.beginPath();
-    context.arc(0, 0, radius + 8, -0.32, 0.32);
-    context.stroke();
-    context.beginPath();
-    context.arc(0, 0, radius + 8, Math.PI - 0.32, Math.PI + 0.32);
+    context.lineWidth = compact ? 10 : 12;
     context.stroke();
 
-    context.rotate(reduceMotion ? 0.4 : simState.rotorAngle);
-    for (let i = 0; i < 4; i += 1) {
-      const a = (i * Math.PI) / 2;
-      context.beginPath();
-      context.moveTo(Math.cos(a) * 14, Math.sin(a) * 14);
-      context.lineTo(Math.cos(a) * (radius - 10), Math.sin(a) * (radius - 10));
-      context.strokeStyle = i % 2 === 0 ? "rgba(116, 232, 245, 0.78)" : "rgba(79, 209, 197, 0.78)";
-      context.lineWidth = 3;
-      context.stroke();
-    }
-
+    // Rotor spokes
+    context.lineWidth = 3;
+    context.strokeStyle = "rgba(116, 232, 245, 0.55)";
     context.beginPath();
-    context.arc(0, 0, 14, 0, Math.PI * 2);
+    context.moveTo(14, 0);
+    context.lineTo(radius - 10, 0);
+    context.stroke();
+
+    context.strokeStyle = "rgba(245, 166, 91, 0.55)";
+    context.beginPath();
+    context.moveTo(-14, 0);
+    context.lineTo(-(radius - 10), 0);
+    context.stroke();
+
+    // Rotor polarity markers
+    drawText("+", radius * 0.58, 0, "700 13px Consolas, monospace", "#74e8f5");
+    drawText("-", -radius * 0.58, 0, "700 14px Consolas, monospace", "#f5a65b");
+
+    // Center hub
+    context.beginPath();
+    context.arc(0, 0, 15, 0, Math.PI * 2);
     context.fillStyle = "#102b3a";
     context.fill();
-    context.strokeStyle = "#74e8f5";
+    context.strokeStyle = dcFlowing ? "#74e8f5" : "#ff8a65";
     context.lineWidth = 2;
     context.stroke();
     context.restore();
+
+    // Stationary Brush Contacts (Left & Right)
+    const brushW = 14;
+    const brushH = 30;
+    // Left brush
+    roundedRectPath(-(radius + brushW + 6), -brushH / 2, brushW, brushH, 4);
+    context.fillStyle = leftColor;
+    context.fill();
+    context.strokeStyle = dcFlowing ? "#f2f9fb" : "#ff8a65";
+    context.lineWidth = 1.5;
+    context.stroke();
+    drawText(leftIsPositive ? "+" : "-", -(radius + brushW + 20), 0, "700 13px Consolas, monospace", leftColor);
+
+    // Right brush
+    roundedRectPath(radius + 6, -brushH / 2, brushW, brushH, 4);
+    context.fillStyle = rightColor;
+    context.fill();
+    context.strokeStyle = dcFlowing ? "#f2f9fb" : "#ff8a65";
+    context.lineWidth = 1.5;
+    context.stroke();
+    drawText(rightIsPositive ? "+" : "-", radius + brushW + 20, 0, "700 13px Consolas, monospace", rightColor);
+
+    context.restore();
+  }
+
+  function drawDcStatusIndicator(width, compact) {
+    const { dcFlowing } = simState.commutator;
+    const pillW = compact ? Math.min(264, width - 32) : 310;
+    const pillH = 30;
+    const pillX = (width - pillW) / 2;
+    const pillY = compact ? 52 : 54;
+
+    roundedRectPath(pillX, pillY, pillW, pillH, pillH / 2);
+    context.fillStyle = dcFlowing ? "rgba(116, 232, 245, 0.14)" : "rgba(255, 138, 101, 0.18)";
+    context.fill();
+    context.strokeStyle = dcFlowing ? "rgba(116, 232, 245, 0.68)" : "rgba(255, 138, 101, 0.85)";
+    context.lineWidth = 1.2;
+    context.stroke();
+
+    context.beginPath();
+    context.arc(pillX + 18, pillY + pillH / 2, 4.5, 0, Math.PI * 2);
+    context.fillStyle = dcFlowing ? "#74e8f5" : "#ff8a65";
+    context.fill();
+
+    const label = dcFlowing ? "DC OUTPUT: FLOWING" : "DC INTERRUPTED — FLIP BRUSHES";
+    drawText(
+      label,
+      width / 2 + 6,
+      pillY + pillH / 2,
+      `700 ${compact ? "10px" : "11px"} Consolas, monospace`,
+      dcFlowing ? "#74e8f5" : "#ffad91"
+    );
   }
 
   function drawEngineOverlay(width, height) {
@@ -292,28 +458,17 @@
 
     if (state === STATES.PLAYING) {
       drawButton("PAUSE Ⅱ", "pause", width - 106, 12, 84, 32, false);
+      drawDcStatusIndicator(width, compact);
+      drawCommutatorRig(width, height);
+      drawButton("FLIP BRUSHES", "flip-brushes", width / 2 - 84, height - 96, 168, 34, !simState.commutator.dcFlowing);
+      drawButton("RETURN TO MENU", "menu", compact ? 14 : 22, height - 54, compact ? 126 : 136, 30, false);
       drawText(
-        "SIMULATION ENGINE ACTIVE",
+        compact ? "F / TAP RIG · FLIP   |   SPACE · PAUSE" : "F / ENTER / CLICK RIG · FLIP BRUSHES   |   SPACE / ESC · PAUSE   |   M · MENU",
         width / 2,
-        height * 0.19,
-        `700 ${compact ? "19px" : "26px"} 'Segoe UI', system-ui, sans-serif`,
-        "#f2f9fb"
-      );
-      drawText(
-        `STATE: PLAYING · SIM TIME ${simState.simulationTime.toFixed(1)}s`,
-        width / 2,
-        height * 0.26,
-        `${compact ? "10px" : "12px"} Consolas, monospace`,
-        "#98b4bf"
-      );
-      drawText(
-        "ESC / SPACE / P · PAUSE   |   M · MENU",
-        width / 2,
-        height - 76,
+        height - 14,
         `${compact ? "9px" : "10px"} Consolas, monospace`,
         "#7794a0"
       );
-      drawButton("RETURN TO MENU", "menu", width / 2 - 84, height - 54, 168, 36, false);
       return;
     }
 
@@ -353,9 +508,30 @@
     }
   }
 
+  function evaluateCommutatorAlignment() {
+    const expectedRightPolarity = Math.cos(simState.rotorAngle) >= 0 ? 1 : -1;
+    return simState.commutator.brushPolarity === expectedRightPolarity;
+  }
+
+  function flipBrushes() {
+    if (state !== STATES.PLAYING) return false;
+    simState.commutator.brushPolarity *= -1;
+    simState.commutator.flipCount += 1;
+    simState.commutator.dcFlowing = evaluateCommutatorAlignment();
+    statusEl.textContent = simState.commutator.dcFlowing
+      ? "Brushes aligned. Direct current flowing."
+      : "Brushes flipped. Polarity misaligned; flip again to restore direct current.";
+    render();
+    return true;
+  }
+
   function updateSimulationSystems(deltaTime) {
     simState.simulationTime += deltaTime;
-    simState.rotorAngle = (simState.rotorAngle + deltaTime * 1.4) % (Math.PI * 2);
+    simState.rotorAngle = (simState.rotorAngle + deltaTime * 1.15) % (Math.PI * 2);
+    simState.commutator.dcFlowing = evaluateCommutatorAlignment();
+    if (simState.commutator.dcFlowing) {
+      simState.commutator.alignmentTime += deltaTime;
+    }
   }
 
   function update(deltaTime) {
@@ -500,6 +676,7 @@
     else if (action === "resume") resume();
     else if (action === "menu") returnToMenu();
     else if (action === "restart") transitionTo(STATES.PLAYING);
+    else if (action === "flip-brushes") flipBrushes();
   }
 
   function frame(timestamp) {
@@ -600,6 +777,17 @@
       } else if (event.key.toLowerCase() === "m") {
         event.preventDefault();
         returnToMenu();
+      } else if (
+        state === STATES.PLAYING &&
+        (event.key.toLowerCase() === "f" ||
+          event.key === "Enter" ||
+          event.key === "ArrowLeft" ||
+          event.key === "ArrowRight" ||
+          event.key === "ArrowUp" ||
+          event.key === "ArrowDown")
+      ) {
+        event.preventDefault();
+        flipBrushes();
       }
     } else if ((state === STATES.LEVEL_COMPLETE || state === STATES.GAME_OVER) && event.key === "Escape") {
       event.preventDefault();
@@ -642,6 +830,7 @@
     pause,
     resume,
     togglePause,
+    flipBrushes,
     returnToMenu,
     resetSimulationState,
     toggleSound,
