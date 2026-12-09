@@ -62,6 +62,17 @@
   const BATTERY_RECOVERY_ACTIVE = 7;
   const BATTERY_RECOVERY_STANDBY = 4;
   const TUTORIAL_PRE_BATTERY_CAP = 90;
+  const MAX_ACTIVE_SOUND_VOICES = 8;
+  const SOUND_PROFILES = Object.freeze({
+    brushFlip: Object.freeze({ frequency: 540, endFrequency: 260, duration: 0.11, gain: 0.08, type: "square", cooldown: 0.06 }),
+    alignment: Object.freeze({ frequency: 440, endFrequency: 880, duration: 0.28, gain: 0.11, type: "triangle", cooldown: 0.16 }),
+    batteryWarning: Object.freeze({ frequency: 240, endFrequency: 175, duration: 0.22, gain: 0.09, type: "square", cooldown: 1.8 }),
+    dash: Object.freeze({ frequency: 180, endFrequency: 680, duration: 0.19, gain: 0.09, type: "sawtooth", cooldown: 0.12 }),
+    icebergWarning: Object.freeze({ frequency: 760, endFrequency: 520, duration: 0.24, gain: 0.075, type: "sine", cooldown: 0.45 }),
+    collision: Object.freeze({ frequency: 190, endFrequency: 72, duration: 0.26, gain: 0.14, type: "triangle", cooldown: 0.28 }),
+    victory: Object.freeze({ frequency: 523, endFrequency: 1046, duration: 0.55, gain: 0.12, type: "sine", cooldown: 0.6 }),
+    defeat: Object.freeze({ frequency: 330, endFrequency: 82, duration: 0.52, gain: 0.11, type: "triangle", cooldown: 0.6 }),
+  });
   const NORMAL_MAX_SPEED = 0.52;
   const DASH_PEAK_SPEED = 1.65;
   const NORMAL_ACCEL = 3.6;
@@ -238,6 +249,14 @@
   let selectedLevel = 1;
   let simState = createInitialSimulationState();
   let soundMuted = false;
+  let audioContext = null;
+  let masterGain = null;
+  let rotorGain = null;
+  let rotorOscillators = [];
+  let rotorMode = null;
+  let audioUnavailable = false;
+  const activeAudioVoices = new Set();
+  const audioCooldowns = new Map();
   let elapsedTime = 0;
   let previousTimestamp = null;
   let frameCount = 0;
@@ -247,6 +266,179 @@
   const hitAreas = [];
   const pointerState = { x: 0, y: 0, active: false, isDown: false };
   const inputKeys = new Set();
+
+  function ensureAudioContext() {
+    if (audioContext || audioUnavailable) return Boolean(audioContext);
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) {
+      audioUnavailable = true;
+      return false;
+    }
+
+    try {
+      audioContext = new AudioContextClass();
+      masterGain = audioContext.createGain();
+      masterGain.gain.value = soundMuted ? 0 : 0.42;
+      masterGain.connect(audioContext.destination);
+      return true;
+    } catch (error) {
+      audioUnavailable = true;
+      audioContext = null;
+      masterGain = null;
+      console.warn("Fjord Commutator (G1538): Web Audio could not be initialized.", error);
+      return false;
+    }
+  }
+
+  function setAudioParam(param, value, timeConstant = 0.02) {
+    const now = audioContext.currentTime;
+    if (typeof param.cancelScheduledValues === "function") param.cancelScheduledValues(now);
+    if (typeof param.setTargetAtTime === "function") param.setTargetAtTime(value, now, timeConstant);
+    else if (typeof param.setValueAtTime === "function") param.setValueAtTime(value, now);
+    else param.value = value;
+  }
+
+  function setMasterMuted(muted) {
+    if (!masterGain || !audioContext) return;
+    const gain = masterGain.gain;
+    const now = audioContext.currentTime;
+    if (typeof gain.cancelScheduledValues === "function") gain.cancelScheduledValues(now);
+    if (typeof gain.setValueAtTime === "function") gain.setValueAtTime(muted ? 0 : 0.42, now);
+    else gain.value = muted ? 0 : 0.42;
+  }
+
+  function unlockAudioFromInteraction() {
+    if (soundMuted || !ensureAudioContext()) return false;
+    if (audioContext.state === "suspended" && typeof audioContext.resume === "function") {
+      audioContext.resume().catch(() => {});
+    }
+    return true;
+  }
+
+  function playGameSound(name) {
+    const profile = SOUND_PROFILES[name];
+    if (!profile || soundMuted || !audioContext || !masterGain || activeAudioVoices.size >= MAX_ACTIVE_SOUND_VOICES) return false;
+    const now = audioContext.currentTime;
+    const lastPlayed = audioCooldowns.get(name) ?? -Infinity;
+    if (now - lastPlayed < profile.cooldown) return false;
+
+    try {
+      const oscillator = audioContext.createOscillator();
+      const envelope = audioContext.createGain();
+      oscillator.type = profile.type;
+      oscillator.frequency.setValueAtTime(profile.frequency, now);
+      oscillator.frequency.exponentialRampToValueAtTime(profile.endFrequency, now + profile.duration);
+      envelope.gain.setValueAtTime(0.0001, now);
+      envelope.gain.exponentialRampToValueAtTime(profile.gain, now + 0.012);
+      envelope.gain.exponentialRampToValueAtTime(0.0001, now + profile.duration);
+      oscillator.connect(envelope);
+      envelope.connect(masterGain);
+      const voice = { oscillator, envelope };
+      activeAudioVoices.add(voice);
+      oscillator.onended = () => {
+        activeAudioVoices.delete(voice);
+        oscillator.disconnect();
+        envelope.disconnect();
+      };
+      oscillator.start(now);
+      oscillator.stop(now + profile.duration + 0.025);
+      audioCooldowns.set(name, now);
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function stopTransientAudio() {
+    if (!audioContext) return;
+    const now = audioContext.currentTime;
+    activeAudioVoices.forEach(({ oscillator, envelope }) => {
+      try {
+        envelope.gain.cancelScheduledValues(now);
+        envelope.gain.setValueAtTime(0, now);
+        oscillator.stop(now);
+      } catch (error) {
+        // A voice may already have ended while its callback is queued.
+      }
+    });
+  }
+
+  function stopRotorAudio() {
+    if (!rotorGain || !audioContext) return;
+    const now = audioContext.currentTime;
+    const gainNode = rotorGain;
+    const oscillators = rotorOscillators;
+    setAudioParam(gainNode.gain, 0, 0.035);
+    rotorGain = null;
+    rotorOscillators = [];
+    rotorMode = null;
+    let remaining = oscillators.length;
+    oscillators.forEach((oscillator) => {
+      oscillator.onended = () => {
+        oscillator.disconnect();
+        remaining -= 1;
+        if (remaining === 0) gainNode.disconnect();
+      };
+      try {
+        oscillator.stop(now + 0.08);
+      } catch (error) {
+        remaining -= 1;
+        if (remaining === 0) gainNode.disconnect();
+      }
+    });
+  }
+
+  function updateRotorAudioMode(isDashing = false) {
+    if (!rotorGain || !audioContext) return;
+    const mode = isDashing ? "dash" : `level-${selectedLevel}`;
+    if (mode === rotorMode) return;
+    rotorMode = mode;
+    const baseFrequency = isDashing ? 82 : selectedLevel === 2 ? 56 : 46;
+    rotorOscillators[0].frequency.setTargetAtTime(baseFrequency, audioContext.currentTime, 0.12);
+    rotorOscillators[1].frequency.setTargetAtTime(baseFrequency * 2, audioContext.currentTime, 0.12);
+  }
+
+  function startRotorAudio() {
+    if (soundMuted || !audioContext || !masterGain) return;
+    if (!rotorGain) {
+      try {
+        rotorGain = audioContext.createGain();
+        rotorGain.gain.value = 0;
+        rotorGain.connect(masterGain);
+        const fundamental = audioContext.createOscillator();
+        const harmonic = audioContext.createOscillator();
+        const harmonicGain = audioContext.createGain();
+        fundamental.type = "triangle";
+        harmonic.type = "sine";
+        const isDashing = simState.batteries.dashRemaining > 0;
+        const mode = isDashing ? "dash" : `level-${selectedLevel}`;
+        const baseFrequency = isDashing ? 82 : selectedLevel === 2 ? 56 : 46;
+        fundamental.frequency.value = baseFrequency;
+        harmonic.frequency.value = baseFrequency * 2;
+        harmonicGain.gain.value = 0.22;
+        fundamental.connect(rotorGain);
+        harmonic.connect(harmonicGain);
+        harmonicGain.connect(rotorGain);
+        fundamental.start();
+        harmonic.start();
+        rotorOscillators = [fundamental, harmonic];
+        rotorMode = mode;
+        setAudioParam(rotorGain.gain, 0.055, 0.12);
+      } catch (error) {
+        stopRotorAudio();
+        return;
+      }
+    }
+    updateRotorAudioMode(simState.batteries.dashRemaining > 0);
+  }
+
+  function syncRotorAudioWithGameState() {
+    if (state === STATES.PLAYING && !soundMuted) startRotorAudio();
+    else {
+      stopRotorAudio();
+      if (state === STATES.PAUSED || state === STATES.MENU) stopTransientAudio();
+    }
+  }
 
   function resizeCanvas() {
     const bounds = canvas.getBoundingClientRect();
@@ -1350,10 +1542,14 @@
 
   function flipBrushes() {
     if (state !== STATES.PLAYING) return false;
+    unlockAudioFromInteraction();
+    const wasDcFlowing = simState.commutator.dcFlowing;
     simState.commutator.brushPolarity *= -1;
     simState.commutator.flipCount += 1;
     simState.commutator.flipFeedbackRemaining = BRUSH_FLIP_FEEDBACK_DURATION;
     simState.commutator.dcFlowing = evaluateCommutatorAlignment();
+    playGameSound("brushFlip");
+    if (!wasDcFlowing && simState.commutator.dcFlowing) playGameSound("alignment");
     updateTutorialProgress(0);
     statusEl.textContent = simState.commutator.dcFlowing
       ? "Brushes aligned. Direct current flowing."
@@ -1455,11 +1651,13 @@
 
   function triggerDash(bankKey = simState.batteries.activeBank) {
     if (state !== STATES.PLAYING) return false;
+    unlockAudioFromInteraction();
     if (bankKey !== "primary" && bankKey !== "secondary") return false;
     if (simState.batteries.dashRemaining > 0) return false;
 
     if (simState.batteries[bankKey] < DASH_COST) {
       simState.batteries.lowWarningTime = 0.75;
+      playGameSound("batteryWarning");
       statusEl.textContent = "Insufficient battery charge for dash. Maintain direct current to recharge.";
       render();
       return false;
@@ -1479,6 +1677,7 @@
     simState.batteries.dashBank = bankKey;
     simState.batteries.dashRemaining = DASH_DURATION;
     simState.batteries.dashCount += 1;
+    playGameSound("dash");
     statusEl.textContent = `High-speed dash engaged on ${bankKey === "primary" ? "Cell A" : "Cell B"}.`;
     render();
     return true;
@@ -1586,6 +1785,7 @@
       vertices,
     });
     simState.icebergs.activeCount = simState.icebergs.items.length;
+    playGameSound("icebergWarning");
   }
 
   function updateIcebergHazards(deltaTime) {
@@ -1635,6 +1835,9 @@
       if (collided) {
         const newContact = !iceberg.contactingRig;
         iceberg.hitRig = true;
+        if ((selectedLevel === 2 && newContact) || (selectedLevel === 1 && iceState.invulnerableRemaining === 0)) {
+          playGameSound("collision");
+        }
         if (selectedLevel === 2) {
           resolveLevel2IcebergImpact(icePos, dx, dy, hitDist, newContact);
         }
@@ -1710,6 +1913,10 @@
   function updateSimulationSystems(deltaTime) {
     if (checkBatteryFailure()) return;
     simState.simulationTime += deltaTime;
+    const batteryLevelsAtFrameStart = {
+      primary: simState.batteries.primary,
+      secondary: simState.batteries.secondary,
+    };
     const previousX = simState.rig.normX;
     const previousY = simState.rig.normY;
     simState.commutator.flipFeedbackRemaining = Math.max(
@@ -1723,7 +1930,10 @@
 
     const rotorRate = isDashing ? 2.4 : selectedLevel === 2 ? 1.32 : 1.15;
     simState.rotorAngle = (simState.rotorAngle + deltaTime * rotorRate) % (Math.PI * 2);
+    const wasDcFlowing = simState.commutator.dcFlowing;
     simState.commutator.dcFlowing = evaluateCommutatorAlignment();
+    if (!wasDcFlowing && simState.commutator.dcFlowing) playGameSound("alignment");
+    updateRotorAudioMode(isDashing);
     if (simState.commutator.dcFlowing) {
       simState.commutator.alignmentTime += deltaTime;
       simState.commutator.alignmentStreakTime += deltaTime;
@@ -1757,6 +1967,11 @@
         simState.batteries.dashBank = null;
       }
     }
+
+    if (batteryLevelsAtFrameStart.primary > LOW_BATTERY_THRESHOLD &&
+      simState.batteries.primary <= LOW_BATTERY_THRESHOLD) playGameSound("batteryWarning");
+    if (batteryLevelsAtFrameStart.secondary > LOW_BATTERY_THRESHOLD &&
+      simState.batteries.secondary <= LOW_BATTERY_THRESHOLD) playGameSound("batteryWarning");
 
     // A simultaneous depletion is terminal before current can recharge either cell.
     if (checkBatteryFailure()) return;
@@ -1966,6 +2181,20 @@
       statusEl.textContent = "Defeat. Both battery cells are depleted; the commutator can no longer sustain the rig.";
     }
 
+    if (state === STATES.PLAYING) {
+      syncRotorAudioWithGameState();
+    } else if (state === STATES.LEVEL_COMPLETE) {
+      stopTransientAudio();
+      playGameSound("victory");
+      stopRotorAudio();
+    } else if (state === STATES.GAME_OVER) {
+      stopTransientAudio();
+      playGameSound("defeat");
+      stopRotorAudio();
+    } else {
+      syncRotorAudioWithGameState();
+    }
+
     render();
     if (!isTerminalState()) requestNextFrame();
     return true;
@@ -1985,6 +2214,7 @@
   }
 
   function startSimulation() {
+    unlockAudioFromInteraction();
     if (instructionsDialog.open) closeInstructions();
     return transitionTo(STATES.PLAYING);
   }
@@ -1994,6 +2224,7 @@
   }
 
   function resume() {
+    unlockAudioFromInteraction();
     return state === STATES.PAUSED && transitionTo(STATES.PLAYING);
   }
 
@@ -2016,6 +2247,15 @@
   function toggleSound() {
     soundMuted = !soundMuted;
     updateSoundToggleUI();
+    if (soundMuted) {
+      setMasterMuted(true);
+      stopTransientAudio();
+      stopRotorAudio();
+    } else {
+      unlockAudioFromInteraction();
+      setMasterMuted(false);
+      if (state === STATES.PLAYING) startRotorAudio();
+    }
     statusEl.textContent = soundMuted ? "Sound toggle set to off." : "Sound toggle set to on.";
   }
 
@@ -2043,7 +2283,10 @@
     if (action === "pause") pause();
     else if (action === "resume") resume();
     else if (action === "menu") returnToMenu();
-    else if (action === "restart") transitionTo(STATES.PLAYING);
+    else if (action === "restart") {
+      unlockAudioFromInteraction();
+      transitionTo(STATES.PLAYING);
+    }
     else if (action === "flip-brushes") flipBrushes();
     else if (action === "dash") triggerDash();
     else if (action === "select-primary") selectBatteryBank("primary");
@@ -2180,6 +2423,7 @@
     } else if (isTerminalState()) {
       if (event.key.toLowerCase() === "r") {
         event.preventDefault();
+        unlockAudioFromInteraction();
         transitionTo(STATES.PLAYING);
       } else if (event.key === "Escape") {
         event.preventDefault();
