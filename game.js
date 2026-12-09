@@ -52,6 +52,7 @@
 
   const MAX_DELTA_TIME = 0.05;
   const BRUSH_FLIP_FEEDBACK_DURATION = 0.42;
+  const LANE_SWITCH_DURATION = 0.28;
   const DASH_COST = 30;
   const DASH_DURATION = 0.45;
   const LOW_BATTERY_THRESHOLD = 25;
@@ -180,6 +181,10 @@
       rig: {
         normX: 0.5,
         normY: 0.5,
+        lane: selectedLevel === 2 ? "port" : null,
+        laneFrom: selectedLevel === 2 ? "port" : null,
+        laneSwitchRemaining: 0,
+        laneSwitchFeedbackRemaining: 0,
         vx: 0,
         vy: 0,
         facingX: 1,
@@ -472,9 +477,33 @@
     };
   }
 
+  function getLaneBounds(bounds, lane) {
+    const dividerX = (bounds.channelLeft + bounds.channelRight) / 2;
+    const laneGap = bounds.compact ? 12 : 18;
+    const laneLeft = lane === "port" ? bounds.channelLeft : dividerX + laneGap / 2;
+    const laneRight = lane === "port" ? dividerX - laneGap / 2 : bounds.channelRight;
+    const lanePadding = bounds.radius + 8;
+    const minX = laneLeft + lanePadding;
+    const maxX = Math.max(minX, laneRight - lanePadding);
+    return { laneLeft, laneRight, minX, maxX, dividerX, laneGap };
+  }
+
   function getRigGeometry(width, height) {
     const bounds = getChannelBounds(width, height);
-    const centerX = bounds.minX + simState.rig.normX * (bounds.maxX - bounds.minX);
+    let centerX;
+    if (selectedLevel === 2) {
+      const rig = simState.rig;
+      const laneCenter = (lane) => {
+        const laneBounds = getLaneBounds(bounds, lane);
+        return laneBounds.minX + rig.normX * (laneBounds.maxX - laneBounds.minX);
+      };
+      const fromX = laneCenter(rig.laneFrom || rig.lane || "port");
+      const toX = laneCenter(rig.lane || "port");
+      const blend = 1 - rig.laneSwitchRemaining / LANE_SWITCH_DURATION;
+      centerX = fromX + (toX - fromX) * Math.max(0, Math.min(1, blend));
+    } else {
+      centerX = bounds.minX + simState.rig.normX * (bounds.maxX - bounds.minX);
+    }
     const centerY = bounds.minY + simState.rig.normY * (bounds.maxY - bounds.minY);
     return {
       centerX,
@@ -487,7 +516,86 @@
   }
 
   function drawChannelBoundaries(width, height) {
-    const { channelLeft, channelRight, channelTop, channelBottom } = getChannelBounds(width, height);
+    const bounds = getChannelBounds(width, height);
+    const { channelLeft, channelRight, channelTop, channelBottom } = bounds;
+    if (selectedLevel === 2) {
+      const port = getLaneBounds(bounds, "port");
+      const starboard = getLaneBounds(bounds, "starboard");
+      const activeLane = simState.rig.lane || "port";
+      const feedback = simState.rig.laneSwitchFeedbackRemaining > 0
+        ? 0.12 * (simState.rig.laneSwitchFeedbackRemaining / 0.65)
+        : 0;
+
+      context.save();
+      context.fillStyle = activeLane === "port" ? `rgba(116, 232, 245, ${0.09 + feedback})` : "rgba(116, 232, 245, 0.035)";
+      context.fillRect(channelLeft, channelTop, port.laneRight - channelLeft, channelBottom - channelTop);
+      context.fillStyle = activeLane === "starboard" ? `rgba(79, 209, 197, ${0.10 + feedback})` : "rgba(79, 209, 197, 0.035)";
+      context.fillRect(starboard.laneLeft, channelTop, channelRight - starboard.laneLeft, channelBottom - channelTop);
+
+      context.lineWidth = 1;
+      context.strokeStyle = "rgba(116, 232, 245, 0.12)";
+      for (let index = 0; index < 4; index += 1) {
+        const y = channelTop + 62 + index * 68;
+        context.beginPath();
+        context.moveTo(channelLeft + 22, y);
+        context.lineTo(channelLeft + 46, y - 7);
+        context.lineTo(channelLeft + 70, y + 4);
+        context.lineTo(port.laneRight - 22, y - 2);
+        context.stroke();
+      }
+      context.strokeStyle = "rgba(79, 209, 197, 0.14)";
+      for (let index = 0; index < 4; index += 1) {
+        const y = channelTop + 62 + index * 68;
+        context.beginPath();
+        context.moveTo(starboard.laneLeft + 18, y);
+        context.bezierCurveTo(starboard.laneLeft + 46, y - 12, starboard.laneLeft + 68, y + 12, starboard.laneLeft + 96, y);
+        context.stroke();
+      }
+
+      context.strokeStyle = "rgba(116, 232, 245, 0.34)";
+      context.lineWidth = 1.5;
+      context.setLineDash([6, 6]);
+      context.beginPath();
+      context.moveTo(channelLeft, channelTop);
+      context.lineTo(channelLeft, channelBottom);
+      context.moveTo(channelRight, channelTop);
+      context.lineTo(channelRight, channelBottom);
+      context.moveTo(port.laneRight, channelTop);
+      context.lineTo(port.laneRight, channelBottom);
+      context.moveTo(starboard.laneLeft, channelTop);
+      context.lineTo(starboard.laneLeft, channelBottom);
+      context.stroke();
+      context.setLineDash([]);
+      context.strokeStyle = "rgba(223, 246, 251, 0.45)";
+      context.lineWidth = 2;
+      context.beginPath();
+      context.moveTo(port.dividerX, channelTop);
+      context.lineTo(port.dividerX, channelBottom);
+      context.stroke();
+
+      const labelY = channelTop + 6;
+      const drawLaneLabel = (lane, label) => {
+        const selected = activeLane === lane;
+        const laneBounds = getLaneBounds(bounds, lane);
+        const labelWidth = Math.min(112, laneBounds.laneRight - laneBounds.laneLeft - 12);
+        const labelX = (laneBounds.laneLeft + laneBounds.laneRight - labelWidth) / 2;
+        roundedRectPath(labelX, labelY, labelWidth, 22, 8);
+        context.fillStyle = selected ? "rgba(6, 19, 28, 0.86)" : "rgba(6, 19, 28, 0.62)";
+        context.fill();
+        context.strokeStyle = selected
+          ? lane === "port" ? "rgba(116, 232, 245, 0.92)" : "rgba(79, 209, 197, 0.92)"
+          : "rgba(223, 246, 251, 0.22)";
+        context.lineWidth = selected ? 1.6 : 1;
+        context.stroke();
+        drawText(`${label}${selected ? " · ACTIVE" : ""}`, labelX + labelWidth / 2, labelY + 11,
+          `700 ${bounds.compact ? "8px" : "9px"} Consolas, monospace`, selected ? "#dff6fb" : "#98b4bf");
+      };
+      drawLaneLabel("port", "PORT");
+      drawLaneLabel("starboard", "STARBOARD");
+      context.restore();
+      return;
+    }
+
     context.save();
     context.strokeStyle = "rgba(116, 232, 245, 0.18)";
     context.lineWidth = 1.5;
@@ -502,7 +610,13 @@
   }
 
   function getIcebergScreenPosition(iceberg, bounds) {
-    const x = bounds.channelLeft + 26 + iceberg.normX * Math.max(1, bounds.channelRight - bounds.channelLeft - 52);
+    let x;
+    if (selectedLevel === 2 && iceberg.lane) {
+      const laneBounds = getLaneBounds(bounds, iceberg.lane);
+      x = laneBounds.laneLeft + 14 + iceberg.normX * Math.max(1, laneBounds.laneRight - laneBounds.laneLeft - 28);
+    } else {
+      x = bounds.channelLeft + 26 + iceberg.normX * Math.max(1, bounds.channelRight - bounds.channelLeft - 52);
+    }
     const y = bounds.channelTop + iceberg.normY * Math.max(1, bounds.channelBottom - bounds.channelTop);
     const radius = Math.min(bounds.channelRight - bounds.channelLeft, bounds.channelBottom - bounds.channelTop) * iceberg.radiusNorm;
     return { x, y, radius };
@@ -514,7 +628,7 @@
       const { x, y, radius } = getIcebergScreenPosition(iceberg, bounds);
       if (iceberg.warningRemaining > 0) {
         const pulse = 0.55 + 0.45 * Math.sin(elapsedTime * 12);
-        const warnY = bounds.channelTop + 14;
+        const warnY = bounds.channelTop + (selectedLevel === 2 ? 40 : 14);
         context.save();
         context.setLineDash([4, 5]);
         context.strokeStyle = `rgba(245, 166, 91, ${0.28 * pulse})`;
@@ -570,7 +684,13 @@
     // Draw dash wake trail behind the rig
     if (!reduceMotion && simState.rig.trail.length > 0) {
       simState.rig.trail.forEach((point, index) => {
-        const tx = bounds.minX + point.normX * (bounds.maxX - bounds.minX);
+        let tx;
+        if (selectedLevel === 2) {
+          const trailLane = getLaneBounds(bounds, point.lane || "port");
+          tx = trailLane.minX + point.normX * (trailLane.maxX - trailLane.minX);
+        } else {
+          tx = bounds.minX + point.normX * (bounds.maxX - bounds.minX);
+        }
         const ty = bounds.minY + point.normY * (bounds.maxY - bounds.minY);
         const alpha = ((index + 1) / (simState.rig.trail.length + 1)) * 0.28;
         context.beginPath();
@@ -817,10 +937,17 @@
   }
 
   function drawObjectiveProgress(compact) {
-    const targetProgress = simState.objectives.targets.map((target) => (
-      `${target.label} ${target.progressSeconds.toFixed(1)}/${target.requiredSeconds}s`
-    )).join(" · ");
-    const text = `STREAK ${simState.commutator.alignmentStreakTime.toFixed(1)}s  ·  ${targetProgress}`;
+    const targetProgress = simState.objectives.targets.map((target) => {
+      const label = selectedLevel === 2
+        ? target.id === "port-relay" ? "P" : "S"
+        : target.label;
+      const suffix = selectedLevel === 2 ? "" : "s";
+      return `${label} ${target.progressSeconds.toFixed(1)}/${target.requiredSeconds}${suffix}`;
+    }).join(" · ");
+    const lanePrefix = selectedLevel === 2
+      ? `${simState.rig.lane === "starboard" ? "STARBOARD" : "PORT"} LANE  ·  T+${simState.simulationTime.toFixed(1)}s  ·  `
+      : "";
+    const text = `${lanePrefix}STREAK ${simState.commutator.alignmentStreakTime.toFixed(1)}s  ·  ${targetProgress}`;
     drawText(
       text,
       22,
@@ -901,8 +1028,15 @@
       }
 
       drawButton("RETURN TO MENU", "menu", compact ? 14 : 22, height - 54, compact ? 126 : 136, 30, false);
+      const controls = selectedLevel === 2
+        ? compact
+          ? "WASD/ARROWS · MOVE  |  TAB · LANE  |  F · FLIP  |  E · DASH"
+          : "WASD / ARROWS · MOVE   |   TAB · SWITCH LANE   |   F · FLIP BRUSHES   |   SHIFT / E · DASH   |   SPACE · PAUSE"
+        : compact
+          ? "WASD/ARROWS · MOVE  |  F · FLIP  |  SHIFT · DASH"
+          : "WASD / ARROWS · MOVE   |   F · FLIP BRUSHES   |   SHIFT / E · DASH   |   SPACE · PAUSE";
       drawText(
-        compact ? "WASD/ARROWS · MOVE  |  F · FLIP  |  SHIFT · DASH" : "WASD / ARROWS · MOVE   |   F · FLIP BRUSHES   |   SHIFT / E · DASH   |   SPACE · PAUSE",
+        controls,
         width / 2,
         height - 14,
         `${compact ? "9px" : "10px"} Consolas, monospace`,
@@ -991,6 +1125,19 @@
     return true;
   }
 
+  function switchLane() {
+    if (state !== STATES.PLAYING || selectedLevel !== 2) return false;
+    const rig = simState.rig;
+    if (rig.laneSwitchRemaining > 0) return false;
+    rig.laneFrom = rig.lane;
+    rig.lane = rig.lane === "port" ? "starboard" : "port";
+    rig.laneSwitchRemaining = LANE_SWITCH_DURATION;
+    rig.laneSwitchFeedbackRemaining = 0.65;
+    statusEl.textContent = `Switched to ${rig.lane === "port" ? "Port" : "Starboard"} lane.`;
+    render();
+    return true;
+  }
+
   function getMovementInputVector() {
     let dx = 0;
     let dy = 0;
@@ -1052,6 +1199,11 @@
 
   function updateRigMovement(deltaTime, isDashing) {
     const rig = simState.rig;
+    if (selectedLevel === 2) {
+      rig.laneSwitchRemaining = Math.max(0, rig.laneSwitchRemaining - deltaTime);
+      rig.laneSwitchFeedbackRemaining = Math.max(0, rig.laneSwitchFeedbackRemaining - deltaTime);
+      if (rig.laneSwitchRemaining === 0) rig.laneFrom = rig.lane;
+    }
     const moveVec = getMovementInputVector();
     if (Math.hypot(moveVec.x, moveVec.y) > 0.05) {
       rig.facingX = moveVec.x;
@@ -1069,7 +1221,7 @@
       const speed = DASH_PEAK_SPEED * dashCurve;
       rig.vx = rig.dashDirX * speed;
       rig.vy = rig.dashDirY * speed;
-      rig.trail.push({ normX: rig.normX, normY: rig.normY });
+      rig.trail.push({ normX: rig.normX, normY: rig.normY, lane: rig.lane });
       if (rig.trail.length > 6) rig.trail.shift();
     } else {
       if (rig.trail.length > 0) rig.trail.shift();
@@ -1112,10 +1264,14 @@
 
   function spawnIceberg(levelConfig) {
     const id = simState.icebergs.nextId++;
-    const normX = 0.12 + ((id * 0.37 + simState.simulationTime * 0.19) % 0.76);
+    const lane = selectedLevel === 2 ? (id % 2 === 1 ? "port" : "starboard") : null;
+    const normX = selectedLevel === 2
+      ? 0.18 + ((id * 0.37 + simState.simulationTime * 0.19) % 0.64)
+      : 0.12 + ((id * 0.37 + simState.simulationTime * 0.19) % 0.76);
     const vertices = Array.from({ length: 6 }, (_, idx) => 0.78 + (((id + idx * 3) % 5) * 0.08));
     simState.icebergs.items.push({
       id,
+      lane,
       normX,
       normY: -0.05,
       radiusNorm: levelConfig.number === 2 ? 0.072 : 0.062,
@@ -1164,7 +1320,10 @@
       const dx = rigGeom.centerX - icePos.x;
       const dy = rigGeom.centerY - icePos.y;
       const hitDist = rigGeom.radius * 0.85 + icePos.radius * 0.85;
-      const collided = Math.hypot(dx, dy) < hitDist;
+      const sharesLane = selectedLevel !== 2 ||
+        iceberg.lane === simState.rig.lane ||
+        simState.rig.laneSwitchRemaining > 0;
+      const collided = sharesLane && Math.hypot(dx, dy) < hitDist;
       if (collided) {
         iceberg.hitRig = true;
         if (iceState.invulnerableRemaining === 0) {
@@ -1646,6 +1805,9 @@
       } else if (event.key.toLowerCase() === "m") {
         event.preventDefault();
         returnToMenu();
+      } else if (state === STATES.PLAYING && selectedLevel === 2 && event.key === "Tab") {
+        event.preventDefault();
+        if (!event.repeat) switchLane();
       } else if (
         state === STATES.PLAYING &&
         (event.key.toLowerCase() === "f" || event.key === "Enter")
@@ -1721,6 +1883,7 @@
     flipBrushes,
     selectBatteryBank,
     triggerDash,
+    switchLane,
     returnToMenu,
     resetSimulationState,
     toggleSound,
@@ -1732,6 +1895,9 @@
       rig: Object.freeze({
         normX: simState.rig.normX,
         normY: simState.rig.normY,
+        lane: simState.rig.lane,
+        laneFrom: simState.rig.laneFrom,
+        laneSwitchRemaining: simState.rig.laneSwitchRemaining,
         vx: simState.rig.vx,
         vy: simState.rig.vy,
         speedRatio: simState.rig.speedRatio,
