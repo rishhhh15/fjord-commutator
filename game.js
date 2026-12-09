@@ -931,20 +931,34 @@
     if (state === STATES.LEVEL_COMPLETE) {
       context.fillStyle = "rgba(6, 16, 24, 0.76)";
       context.fillRect(0, 0, width, height);
-      drawText("SECTOR COMPLETE", width / 2, height * 0.34, "700 28px 'Segoe UI', system-ui, sans-serif", "#74e8f5");
-      drawText("State placeholder ready for level completion flow.", width / 2, height * 0.43, "13px 'Segoe UI', system-ui, sans-serif", "#98b4bf");
-      drawButton("RESTART", "restart", width / 2 - 84, height * 0.53, 168, 38, true);
-      drawButton("RETURN TO MENU", "menu", width / 2 - 84, height * 0.53 + 50, 168, 36, false);
+      drawText("OBJECTIVE SECURED", width / 2, height * 0.31, "700 28px 'Segoe UI', system-ui, sans-serif", "#74e8f5");
+      drawText(
+        selectedLevel === 1 ? "FJORD RELAY SYNCHRONIZED" : "PORT + STARBOARD TARGETS SYNCHRONIZED",
+        width / 2,
+        height * 0.40,
+        `${compact ? "11px" : "14px"} Consolas, monospace`,
+        "#dff6fb"
+      );
+      drawText(
+        `DIRECT CURRENT HELD FOR ${OBJECTIVES[selectedLevel].requiredAlignedSeconds} SECONDS`,
+        width / 2,
+        height * 0.47,
+        `${compact ? "9px" : "11px"} Consolas, monospace`,
+        "#98b4bf"
+      );
+      drawButton("RESTART LEVEL", "restart", width / 2 - 92, height * 0.55, 184, 38, true);
+      drawButton("MAIN MENU", "menu", width / 2 - 92, height * 0.55 + 50, 184, 36, false);
       return;
     }
 
     if (state === STATES.GAME_OVER) {
       context.fillStyle = "rgba(18, 12, 16, 0.76)";
       context.fillRect(0, 0, width, height);
-      drawText("SIMULATION HALTED", width / 2, height * 0.34, "700 28px 'Segoe UI', system-ui, sans-serif", "#f5a65b");
-      drawText("State placeholder ready for game-over recovery flow.", width / 2, height * 0.43, "13px 'Segoe UI', system-ui, sans-serif", "#98b4bf");
-      drawButton("RETRY", "restart", width / 2 - 84, height * 0.53, 168, 38, true);
-      drawButton("RETURN TO MENU", "menu", width / 2 - 84, height * 0.53 + 50, 168, 36, false);
+      drawText("BATTERY FAILURE", width / 2, height * 0.31, "700 28px 'Segoe UI', system-ui, sans-serif", "#f5a65b");
+      drawText("Both battery cells are depleted.", width / 2, height * 0.41, "14px 'Segoe UI', system-ui, sans-serif", "#f2f9fb");
+      drawText("The commutator can no longer sustain the rig.", width / 2, height * 0.47, `${compact ? "10px" : "12px"} 'Segoe UI', system-ui, sans-serif`, "#98b4bf");
+      drawButton("RESTART LEVEL", "restart", width / 2 - 92, height * 0.55, 184, 38, true);
+      drawButton("MAIN MENU", "menu", width / 2 - 92, height * 0.55 + 50, 184, 36, false);
     }
   }
 
@@ -1178,7 +1192,23 @@
     iceState.activeCount = iceState.items.length;
   }
 
+  function batteriesDepleted() {
+    return simState.batteries.primary <= 0 && simState.batteries.secondary <= 0;
+  }
+
+  function objectivesComplete() {
+    return simState.objectives.targets.length > 0 &&
+      simState.objectives.targets.every((target) => target.progressSeconds >= target.requiredSeconds);
+  }
+
+  function checkBatteryFailure() {
+    if (!batteriesDepleted()) return false;
+    transitionTo(STATES.GAME_OVER);
+    return true;
+  }
+
   function updateSimulationSystems(deltaTime) {
+    if (checkBatteryFailure()) return;
     simState.simulationTime += deltaTime;
     const previousX = simState.rig.normX;
     const previousY = simState.rig.normY;
@@ -1189,6 +1219,7 @@
     const isDashing = simState.batteries.dashRemaining > 0;
     updateRigMovement(deltaTime, isDashing);
     updateIcebergHazards(deltaTime);
+    if (checkBatteryFailure()) return;
 
     const rotorRate = isDashing ? 2.4 : 1.15;
     simState.rotorAngle = (simState.rotorAngle + deltaTime * rotorRate) % (Math.PI * 2);
@@ -1221,7 +1252,12 @@
       if (simState.batteries.dashRemaining === 0) {
         simState.batteries.dashBank = null;
       }
-    } else if (simState.commutator.dcFlowing) {
+    }
+
+    // A simultaneous depletion is terminal before current can recharge either cell.
+    if (checkBatteryFailure()) return;
+
+    if (!isDashing && simState.commutator.dcFlowing) {
       const activeRate = BATTERY_RECOVERY_ACTIVE;
       const standbyRate = BATTERY_RECOVERY_STANDBY;
       const secondaryCap = simState.tutorial.active && simState.tutorial.stepIndex < 4
@@ -1239,6 +1275,10 @@
 
     simState.tutorial.moveDistance += Math.hypot(simState.rig.normX - previousX, simState.rig.normY - previousY);
     updateTutorialProgress(deltaTime);
+
+    if (state === STATES.PLAYING && objectivesComplete()) {
+      transitionTo(STATES.LEVEL_COMPLETE);
+    }
   }
 
   function setTutorialStep(stepIndex) {
@@ -1353,8 +1393,18 @@
 
   function resetSimulationState() {
     simState = createInitialSimulationState();
+    elapsedTime = 0;
     hoveredAction = null;
+    inputKeys.clear();
+    pointerState.x = 0;
+    pointerState.y = 0;
+    pointerState.active = false;
+    pointerState.isDown = false;
     previousTimestamp = null;
+  }
+
+  function isTerminalState() {
+    return state === STATES.LEVEL_COMPLETE || state === STATES.GAME_OVER;
   }
 
   function transitionTo(nextState) {
@@ -1367,6 +1417,11 @@
 
     const previousState = state;
     state = nextState;
+
+    if (isTerminalState() && animationFrameId !== null) {
+      window.cancelAnimationFrame(animationFrameId);
+      animationFrameId = null;
+    }
 
     if (state === STATES.PLAYING && previousState !== STATES.PAUSED) {
       resetSimulationState();
@@ -1399,13 +1454,16 @@
       statusEl.textContent = "Simulation paused.";
     } else if (state === STATES.LEVEL_COMPLETE) {
       canvas.setAttribute("aria-label", "Sector complete.");
-      statusEl.textContent = "Sector complete.";
+      statusEl.textContent = selectedLevel === 1
+        ? "Victory. Fjord Relay synchronized after 12 seconds of aligned direct current."
+        : "Victory. Both Port and Starboard targets synchronized after 20 seconds of aligned direct current.";
     } else if (state === STATES.GAME_OVER) {
       canvas.setAttribute("aria-label", "Simulation halted. Select Retry or Return to Menu.");
-      statusEl.textContent = "Simulation halted.";
+      statusEl.textContent = "Defeat. Both battery cells are depleted; the commutator can no longer sustain the rig.";
     }
 
     render();
+    if (!isTerminalState()) requestNextFrame();
     return true;
   }
 
@@ -1503,7 +1561,7 @@
   }
 
   function requestNextFrame() {
-    if (animationFrameId === null) {
+    if (animationFrameId === null && !isTerminalState()) {
       animationFrameId = window.requestAnimationFrame(frame);
     }
   }
@@ -1612,9 +1670,14 @@
         event.preventDefault();
         selectBatteryBank(simState.batteries.activeBank === "primary" ? "secondary" : "primary");
       }
-    } else if ((state === STATES.LEVEL_COMPLETE || state === STATES.GAME_OVER) && event.key === "Escape") {
-      event.preventDefault();
-      returnToMenu();
+    } else if (isTerminalState()) {
+      if (event.key.toLowerCase() === "r") {
+        event.preventDefault();
+        transitionTo(STATES.PLAYING);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        returnToMenu();
+      }
     }
   });
 
