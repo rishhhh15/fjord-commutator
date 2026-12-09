@@ -53,6 +53,9 @@
   const MAX_DELTA_TIME = 0.05;
   const BRUSH_FLIP_FEEDBACK_DURATION = 0.42;
   const LANE_SWITCH_DURATION = 0.28;
+  const ICEBERG_INVULNERABILITY_DURATION = 1.25;
+  const ICEBERG_KNOCKBACK_SPEED = 220;
+  const ICEBERG_KNOCKBACK_DAMPING = 7.5;
   const DASH_COST = 30;
   const DASH_DURATION = 0.45;
   const LOW_BATTERY_THRESHOLD = 25;
@@ -188,6 +191,9 @@
         laneSwitchFeedbackRemaining: 0,
         laneSwitchBlockedRemaining: 0,
         laneSwitchBlockedLane: null,
+        knockbackVX: 0,
+        knockbackVY: 0,
+        knockbackRemaining: 0,
         vx: 0,
         vy: 0,
         facingX: 1,
@@ -742,7 +748,7 @@
     return { x, y, radius };
   }
 
-  function rigNormXAtScreenX(screenX, bounds) {
+  function getRigHorizontalMetrics(bounds) {
     const rig = simState.rig;
     const fromBounds = getLaneBounds(bounds, rig.laneFrom || rig.lane || "port");
     const toBounds = getLaneBounds(bounds, rig.lane || "port");
@@ -752,30 +758,102 @@
     const minX = fromBounds.minX + (toBounds.minX - fromBounds.minX) * blend;
     const span = (fromBounds.maxX - fromBounds.minX) +
       ((toBounds.maxX - toBounds.minX) - (fromBounds.maxX - fromBounds.minX)) * blend;
-    return span > 0 ? Math.max(0, Math.min(1, (screenX - minX) / span)) : rig.normX;
+    return { minX, span };
   }
 
-  function resolveLevel2IcebergImpact(iceberg, position, rigGeometry, dx, dy, hitDistance) {
-    const rig = simState.rig;
-    const distance = Math.hypot(dx, dy);
-    let normalX = distance > 0.001 ? dx / distance : 0;
-    let normalY = distance > 0.001 ? dy / distance : -1;
-    if (distance <= 0.001 && Math.hypot(rig.vx, rig.vy) > 0.001) {
-      const speed = Math.hypot(rig.vx, rig.vy);
-      normalX = -rig.vx / speed;
-      normalY = -rig.vy / speed;
-    }
+  function rigNormXAtScreenX(screenX, bounds) {
+    const { minX, span } = getRigHorizontalMetrics(bounds);
+    return span > 0 ? Math.max(0, Math.min(1, (screenX - minX) / span)) : simState.rig.normX;
+  }
 
+  function resolveLevel2IcebergImpact(position, dx, dy, hitDistance, newContact) {
+    const rig = simState.rig;
     const rect = canvas.getBoundingClientRect();
     const bounds = getChannelBounds(rect.width, rect.height);
-    const separation = hitDistance + 1;
-    const correctedX = position.x + normalX * separation;
-    const correctedY = Math.max(bounds.minY, Math.min(bounds.maxY, position.y + normalY * separation));
+    const rigGeometry = getRigGeometry(rect.width, rect.height);
+    const horizontal = getRigHorizontalMetrics(bounds);
+    const minX = horizontal.minX;
+    const maxX = horizontal.minX + horizontal.span;
+    const minY = bounds.minY;
+    const maxY = bounds.maxY;
+    const separation = hitDistance + 2;
+    let correctedX = rigGeometry.centerX;
+    let correctedY = rigGeometry.centerY;
+    let nearestValidDistance = Infinity;
+    let greatestFallbackSeparation = -1;
+    let fallbackDistance = Infinity;
+
+    // Search for the nearest non-overlapping point that stays inside the lane.
+    // If the obstacle fills the available space, choose the point that opens
+    // the largest escape gap so the rig can slide clear on the next frame.
+    for (let index = 0; index < 32; index += 1) {
+      const angle = (index / 32) * Math.PI * 2;
+      const candidateX = Math.max(minX, Math.min(maxX, position.x + Math.cos(angle) * separation));
+      const candidateY = Math.max(minY, Math.min(maxY, position.y + Math.sin(angle) * separation));
+      const candidateSeparation = Math.hypot(candidateX - position.x, candidateY - position.y);
+      const movementDistance = Math.hypot(candidateX - rigGeometry.centerX, candidateY - rigGeometry.centerY);
+      if (candidateSeparation >= separation - 0.5 && movementDistance < nearestValidDistance) {
+        correctedX = candidateX;
+        correctedY = candidateY;
+        nearestValidDistance = movementDistance;
+      }
+      if (candidateSeparation > greatestFallbackSeparation ||
+        (candidateSeparation === greatestFallbackSeparation && movementDistance < fallbackDistance)) {
+        greatestFallbackSeparation = candidateSeparation;
+        fallbackDistance = movementDistance;
+        if (nearestValidDistance === Infinity) {
+          correctedX = candidateX;
+          correctedY = candidateY;
+        }
+      }
+    }
+
+    let normalX = correctedX - rigGeometry.centerX;
+    let normalY = correctedY - rigGeometry.centerY;
+    const correctionLength = Math.hypot(normalX, normalY);
+    if (correctionLength > 0.001) {
+      normalX /= correctionLength;
+      normalY /= correctionLength;
+    } else {
+      const distance = Math.hypot(dx, dy);
+      normalX = distance > 0.001 ? dx / distance : 0;
+      normalY = distance > 0.001 ? dy / distance : -1;
+      if (distance <= 0.001 && Math.hypot(rig.vx, rig.vy) > 0.001) {
+        const speed = Math.hypot(rig.vx, rig.vy);
+        normalX = -rig.vx / speed;
+        normalY = -rig.vy / speed;
+      }
+    }
+
     rig.normX = rigNormXAtScreenX(correctedX, bounds);
-    rig.normY = (correctedY - bounds.minY) / Math.max(1, bounds.maxY - bounds.minY);
-    rig.vx = 0;
-    rig.vy = 0;
-    rig.speedRatio = 0;
+    rig.normY = (correctedY - minY) / Math.max(1, maxY - minY);
+
+    if (newContact) {
+      rig.vx = 0;
+      rig.vy = 0;
+      if (simState.batteries.dashRemaining > 0) {
+        simState.batteries.dashRemaining = 0;
+        simState.batteries.dashBank = null;
+      }
+      const { span } = getRigHorizontalMetrics(bounds);
+      const verticalSpan = Math.max(1, bounds.maxY - bounds.minY);
+      rig.knockbackVX = normalX * ICEBERG_KNOCKBACK_SPEED / Math.max(1, span);
+      rig.knockbackVY = normalY * ICEBERG_KNOCKBACK_SPEED / verticalSpan;
+      rig.knockbackRemaining = 0.34;
+    } else {
+      const { span } = getRigHorizontalMetrics(bounds);
+      const verticalSpan = Math.max(1, bounds.maxY - bounds.minY);
+      let velocityX = (rig.vx + rig.knockbackVX) * Math.max(1, span);
+      let velocityY = (rig.vy + rig.knockbackVY) * verticalSpan;
+      const inwardSpeed = velocityX * normalX + velocityY * normalY;
+      if (inwardSpeed < 0) {
+        velocityX -= inwardSpeed * normalX;
+        velocityY -= inwardSpeed * normalY;
+        rig.vx = velocityX / Math.max(1, span) - rig.knockbackVX;
+        rig.vy = velocityY / verticalSpan - rig.knockbackVY;
+      }
+    }
+    rig.speedRatio = Math.min(1, Math.hypot(rig.vx + rig.knockbackVX, rig.vy + rig.knockbackVY) / DASH_PEAK_SPEED);
   }
 
   function drawIcebergHazards(width, height) {
@@ -895,6 +973,15 @@
     context.strokeStyle = dcFlowing ? "rgba(116, 232, 245, 0.34)" : "rgba(255, 138, 101, 0.58)";
     context.lineWidth = 2;
     context.stroke();
+
+    if (selectedLevel === 2 && simState.icebergs.invulnerableRemaining > 0) {
+      const shieldPulse = 0.55 + Math.sin(simState.simulationTime * 18) * 0.2;
+      context.beginPath();
+      context.arc(0, 0, radius + 31, 0, Math.PI * 2);
+      context.strokeStyle = `rgba(245, 166, 91, ${shieldPulse})`;
+      context.lineWidth = 2.5;
+      context.stroke();
+    }
 
     if (simState.commutator.flipFeedbackRemaining > 0) {
       const alpha = simState.commutator.flipFeedbackRemaining / BRUSH_FLIP_FEEDBACK_DURATION;
@@ -1406,6 +1493,16 @@
       if (rig.laneSwitchBlockedRemaining === 0) rig.laneSwitchBlockedLane = null;
       if (rig.laneSwitchRemaining === 0) rig.laneFrom = rig.lane;
     }
+    if (rig.knockbackRemaining > 0) {
+      rig.knockbackRemaining = Math.max(0, rig.knockbackRemaining - deltaTime);
+      const knockbackDamping = Math.exp(-ICEBERG_KNOCKBACK_DAMPING * deltaTime);
+      rig.knockbackVX *= knockbackDamping;
+      rig.knockbackVY *= knockbackDamping;
+      if (rig.knockbackRemaining === 0) {
+        rig.knockbackVX = 0;
+        rig.knockbackVY = 0;
+      }
+    }
     const moveVec = getMovementInputVector();
     if (Math.hypot(moveVec.x, moveVec.y) > 0.05) {
       rig.facingX = moveVec.x;
@@ -1442,26 +1539,32 @@
       }
     }
 
-    rig.normX += rig.vx * deltaTime;
-    rig.normY += rig.vy * deltaTime;
+    const totalVx = rig.vx + rig.knockbackVX;
+    const totalVy = rig.vy + rig.knockbackVY;
+    rig.normX += totalVx * deltaTime;
+    rig.normY += totalVy * deltaTime;
 
     if (rig.normX <= 0) {
       rig.normX = 0;
       if (rig.vx < 0) rig.vx = 0;
+      if (rig.knockbackVX < 0) rig.knockbackVX = 0;
     } else if (rig.normX >= 1) {
       rig.normX = 1;
       if (rig.vx > 0) rig.vx = 0;
+      if (rig.knockbackVX > 0) rig.knockbackVX = 0;
     }
 
     if (rig.normY <= 0) {
       rig.normY = 0;
       if (rig.vy < 0) rig.vy = 0;
+      if (rig.knockbackVY < 0) rig.knockbackVY = 0;
     } else if (rig.normY >= 1) {
       rig.normY = 1;
       if (rig.vy > 0) rig.vy = 0;
+      if (rig.knockbackVY > 0) rig.knockbackVY = 0;
     }
 
-    rig.speedRatio = Math.min(1, Math.hypot(rig.vx, rig.vy) / DASH_PEAK_SPEED);
+    rig.speedRatio = Math.min(1, Math.hypot(rig.vx + rig.knockbackVX, rig.vy + rig.knockbackVY) / DASH_PEAK_SPEED);
   }
 
   function spawnIceberg(levelConfig) {
@@ -1533,10 +1636,12 @@
         const newContact = !iceberg.contactingRig;
         iceberg.hitRig = true;
         if (selectedLevel === 2) {
-          resolveLevel2IcebergImpact(iceberg, icePos, rigGeom, dx, dy, hitDist);
+          resolveLevel2IcebergImpact(icePos, dx, dy, hitDist, newContact);
         }
         if (iceState.invulnerableRemaining === 0 && (selectedLevel !== 2 || newContact)) {
-          iceState.invulnerableRemaining = 1.0;
+          iceState.invulnerableRemaining = selectedLevel === 2
+            ? ICEBERG_INVULNERABILITY_DURATION
+            : 1.0;
           iceState.collisionCount += 1;
           const bank = simState.batteries.activeBank;
           simState.batteries[bank] = Math.max(0, simState.batteries[bank] - levelConfig.penaltyDrain);
@@ -1553,7 +1658,10 @@
             : `Iceberg collision! ${levelConfig.penaltyDrain}% battery surge drain.`;
         }
       }
-      if (selectedLevel === 2) iceberg.contactingRig = collided;
+      if (selectedLevel === 2) {
+        const contactDistance = hitDist + 12;
+        iceberg.contactingRig = sharesLane && Math.hypot(dx, dy) < contactDistance;
+      }
 
       if (iceberg.normY > 1.15) {
         iceState.items.splice(i, 1);
@@ -2135,6 +2243,9 @@
         lane: simState.rig.lane,
         laneFrom: simState.rig.laneFrom,
         laneSwitchRemaining: simState.rig.laneSwitchRemaining,
+        knockbackVX: simState.rig.knockbackVX,
+        knockbackVY: simState.rig.knockbackVY,
+        knockbackRemaining: simState.rig.knockbackRemaining,
         vx: simState.rig.vx,
         vy: simState.rig.vy,
         speedRatio: simState.rig.speedRatio,
