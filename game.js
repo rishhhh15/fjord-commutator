@@ -629,19 +629,49 @@
       const x = lane.laneLeft + 7;
       const cardW = lane.laneRight - lane.laneLeft - 14;
       const complete = target.progressSeconds >= target.requiredSeconds;
-      const color = complete ? "#4fd1c5" : target.active ? "#74e8f5" : "#98b4bf";
+      const switching = simState.rig.laneSwitchRemaining > 0 &&
+        (target.lane === simState.rig.lane || target.lane === simState.rig.laneFrom);
+      const batteryKey = target.lane === "port" ? "primary" : "secondary";
+      const lowPower = simState.batteries[batteryKey] <= LOW_BATTERY_THRESHOLD;
+      const interrupted = target.active && !simState.commutator.dcFlowing;
+      const color = complete
+        ? "#4fd1c5"
+        : switching
+          ? "#f5a65b"
+          : interrupted
+            ? "#ff8a65"
+            : target.active && lowPower
+              ? "#f5a65b"
+              : target.active ? "#74e8f5" : "#98b4bf";
       const stateLabel = complete
         ? "COMPLETE"
-        : target.active
-          ? simState.commutator.dcFlowing ? "ALIGNING" : "ACTIVE"
-          : "SEEKING";
+        : switching
+          ? "SWITCHING"
+          : interrupted
+            ? "DC LOST"
+            : target.active && lowPower
+              ? "LOW POWER"
+              : target.active
+                ? "CHARGING"
+                : "SEEKING";
+      const statusFill = complete
+        ? "rgba(79, 209, 197, 0.17)"
+        : switching
+          ? "rgba(245, 166, 91, 0.16)"
+          : interrupted
+            ? "rgba(255, 138, 101, 0.16)"
+            : lowPower && target.active
+              ? "rgba(245, 166, 91, 0.16)"
+              : target.active ? "rgba(116, 232, 245, 0.13)" : "rgba(6, 19, 28, 0.72)";
       const displayLabel = target.label === "STARBOARD" ? "STBD" : target.label;
 
       roundedRectPath(x, cardY, cardW, cardH, 6);
-      context.fillStyle = complete ? "rgba(79, 209, 197, 0.17)" : target.active ? "rgba(116, 232, 245, 0.13)" : "rgba(6, 19, 28, 0.72)";
+      context.fillStyle = statusFill;
       context.fill();
-      context.strokeStyle = complete ? "rgba(79, 209, 197, 0.85)" : target.active ? "rgba(116, 232, 245, 0.75)" : "rgba(223, 246, 251, 0.27)";
-      context.lineWidth = target.active || complete ? 1.4 : 1;
+      context.strokeStyle = complete
+        ? "rgba(79, 209, 197, 0.85)"
+        : switching ? "rgba(245, 166, 91, 0.85)" : target.active ? color : "rgba(223, 246, 251, 0.27)";
+      context.lineWidth = target.active || complete || switching ? 1.4 : 1;
       context.stroke();
       drawText(`${displayLabel} ${stateLabel}`, x + 6, cardY + 8, `700 ${bounds.compact ? "7px" : "8px"} Consolas, monospace`, color, "left");
 
@@ -663,7 +693,11 @@
       context.save();
       context.beginPath();
       context.arc(position.x, position.y, markerRadius, 0, Math.PI * 2);
-      context.fillStyle = complete ? "rgba(79, 209, 197, 0.22)" : target.active ? "rgba(116, 232, 245, 0.18)" : "rgba(6, 19, 28, 0.72)";
+      context.fillStyle = complete
+        ? "rgba(79, 209, 197, 0.22)"
+        : target.active
+          ? interrupted ? "rgba(255, 138, 101, 0.18)" : lowPower ? "rgba(245, 166, 91, 0.18)" : "rgba(116, 232, 245, 0.18)"
+          : "rgba(6, 19, 28, 0.72)";
       context.fill();
       context.strokeStyle = color;
       context.lineWidth = complete || target.active ? 2.5 : 1.4;
@@ -1204,7 +1238,7 @@
     rig.lane = rig.lane === "port" ? "starboard" : "port";
     rig.laneSwitchRemaining = LANE_SWITCH_DURATION;
     rig.laneSwitchFeedbackRemaining = 0.65;
-    statusEl.textContent = `Switched to ${rig.lane === "port" ? "Port" : "Starboard"} lane.`;
+    statusEl.textContent = `Switching to ${rig.lane === "port" ? "Port" : "Starboard"}; target charging pauses during lane transfer.`;
     render();
     return true;
   }
@@ -1439,9 +1473,11 @@
       const position = getObjectiveTargetPosition(target, channel);
       const complete = target.progressSeconds >= target.requiredSeconds;
       const inCorrectLane = target.lane === simState.rig.lane && simState.rig.laneSwitchRemaining === 0;
+      const targetBattery = simState.batteries[target.lane === "port" ? "primary" : "secondary"];
+      const hasTargetPower = targetBattery > LOW_BATTERY_THRESHOLD;
       const inRange = inCorrectLane && Math.hypot(rig.centerX - position.x, rig.centerY - position.y) <= rig.radius * 0.78 + 18;
       target.active = !complete && inRange;
-      if (target.active && simState.commutator.dcFlowing) {
+      if (target.active && simState.commutator.dcFlowing && hasTargetPower) {
         target.progressSeconds = Math.min(target.requiredSeconds, target.progressSeconds + deltaTime);
         if (target.progressSeconds >= target.requiredSeconds) target.active = false;
       }
@@ -1468,7 +1504,7 @@
     updateIcebergHazards(deltaTime);
     if (checkBatteryFailure()) return;
 
-    const rotorRate = isDashing ? 2.4 : 1.15;
+    const rotorRate = isDashing ? 2.4 : selectedLevel === 2 ? 1.32 : 1.15;
     simState.rotorAngle = (simState.rotorAngle + deltaTime * rotorRate) % (Math.PI * 2);
     simState.commutator.dcFlowing = evaluateCommutatorAlignment();
     if (simState.commutator.dcFlowing) {
