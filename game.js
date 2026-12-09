@@ -112,6 +112,21 @@
       penaltyDrain: 24,
     }),
   });
+  const OBJECTIVES = Object.freeze({
+    1: Object.freeze({
+      requiredAlignedSeconds: 12,
+      targets: Object.freeze([
+        Object.freeze({ id: "fjord-relay", label: "RELAY" }),
+      ]),
+    }),
+    2: Object.freeze({
+      requiredAlignedSeconds: 20,
+      targets: Object.freeze([
+        Object.freeze({ id: "port-relay", label: "PORT" }),
+        Object.freeze({ id: "starboard-relay", label: "STBD" }),
+      ]),
+    }),
+  });
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   const iceMotes = Array.from({ length: 24 }, (_, index) => ({
@@ -129,11 +144,24 @@
     { baseX: 0.88, y: 0.64, width: 68, height: 14, speed: 0.011 },
   ]);
 
+  function createObjectiveState(levelNumber) {
+    const objective = OBJECTIVES[levelNumber];
+    return {
+      requiredAlignedSeconds: objective.requiredAlignedSeconds,
+      targets: objective.targets.map((target) => ({
+        ...target,
+        requiredSeconds: objective.requiredAlignedSeconds,
+        progressSeconds: 0,
+      })),
+    };
+  }
+
   function createInitialSimulationState() {
     const tutorialActive = selectedLevel === 1;
     return {
       simulationTime: 0,
       rotorAngle: 0,
+      objectives: createObjectiveState(selectedLevel),
       tutorial: {
         active: tutorialActive,
         completed: false,
@@ -167,6 +195,7 @@
         dcFlowing: true,
         flipCount: 0,
         alignmentTime: 0,
+        alignmentStreakTime: 0,
         flipFeedbackRemaining: 0,
       },
       batteries: {
@@ -787,6 +816,21 @@
     }
   }
 
+  function drawObjectiveProgress(compact) {
+    const targetProgress = simState.objectives.targets.map((target) => (
+      `${target.label} ${target.progressSeconds.toFixed(1)}/${target.requiredSeconds}s`
+    )).join(" · ");
+    const text = `STREAK ${simState.commutator.alignmentStreakTime.toFixed(1)}s  ·  ${targetProgress}`;
+    drawText(
+      text,
+      22,
+      43,
+      `${compact ? "8px" : "9px"} Consolas, monospace`,
+      simState.commutator.dcFlowing ? "#74e8f5" : "#ffad91",
+      "left"
+    );
+  }
+
   function drawTutorialGuide(width, height, compact) {
     const tutorial = simState.tutorial;
     if (!tutorial.active && tutorial.completionRemaining <= 0) return;
@@ -831,6 +875,7 @@
 
     if (state === STATES.PLAYING) {
       drawText(`LVL ${selectedLevel} · ${LEVELS[selectedLevel].name}`, 22, 26, `${compact ? "10px" : "11px"} Consolas, monospace`, "#74e8f5", "left");
+      drawObjectiveProgress(compact);
       drawButton("PAUSE Ⅱ", "pause", width - 106, 12, 84, 32, false);
       drawDcStatusIndicator(width, compact);
       drawDualBatteries(width, compact);
@@ -1150,6 +1195,15 @@
     simState.commutator.dcFlowing = evaluateCommutatorAlignment();
     if (simState.commutator.dcFlowing) {
       simState.commutator.alignmentTime += deltaTime;
+      simState.commutator.alignmentStreakTime += deltaTime;
+      simState.objectives.targets.forEach((target) => {
+        target.progressSeconds = Math.min(
+          target.requiredSeconds,
+          target.progressSeconds + deltaTime
+        );
+      });
+    } else {
+      simState.commutator.alignmentStreakTime = 0;
     }
 
     if (simState.batteries.lowWarningTime > 0) {
@@ -1621,6 +1675,16 @@
       }),
       commutator: Object.freeze({ ...simState.commutator }),
       batteries: Object.freeze({ ...simState.batteries }),
+      objectives: Object.freeze({
+        requiredAlignedSeconds: simState.objectives.requiredAlignedSeconds,
+        totalAlignedSeconds: simState.commutator.alignmentTime,
+        currentAlignmentStreak: simState.commutator.alignmentStreakTime,
+        targets: Object.freeze(simState.objectives.targets.map((target) => Object.freeze({
+          ...target,
+          complete: target.progressSeconds >= target.requiredSeconds,
+        }))),
+        allTargetsComplete: simState.objectives.targets.every((target) => target.progressSeconds >= target.requiredSeconds),
+      }),
       icebergs: Object.freeze({
         ready: simState.icebergs.ready,
         activeCount: simState.icebergs.activeCount,
