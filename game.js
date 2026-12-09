@@ -57,10 +57,41 @@
   const LOW_BATTERY_THRESHOLD = 25;
   const BATTERY_RECOVERY_ACTIVE = 7;
   const BATTERY_RECOVERY_STANDBY = 4;
+  const TUTORIAL_PRE_BATTERY_CAP = 90;
   const NORMAL_MAX_SPEED = 0.52;
   const DASH_PEAK_SPEED = 1.65;
   const NORMAL_ACCEL = 3.6;
   const NORMAL_DAMPING = 7.0;
+  const TUTORIAL_STEPS = Object.freeze([
+    Object.freeze({
+      title: "PILOT THE RIG",
+      lines: ["Use WASD / arrows, or press and drag with mouse or touch.", "Move through the channel to continue."],
+    }),
+    Object.freeze({
+      title: "WATCH THE ROTOR",
+      lines: ["The split-ring commutator spins and changes polarity", "each half-turn. Watch one full polarity change."],
+    }),
+    Object.freeze({
+      title: "FLIP THE BRUSHES",
+      lines: ["Flip with F, Enter, the rig, or FLIP BRUSHES.", "Time the contacts as the rotor changes polarity."],
+    }),
+    Object.freeze({
+      title: "READ DC OUTPUT",
+      lines: ["Cyan means current is flowing; coral means interrupted.", "Restore the cyan flow and keep it aligned briefly."],
+    }),
+    Object.freeze({
+      title: "SELECT & RECHARGE",
+      lines: ["Select Cell B with 2 / Q or tap its gauge.", "Flowing DC recharges the selected cell faster."],
+    }),
+    Object.freeze({
+      title: "HIGH-SPEED DASH",
+      lines: ["Dash with Shift / E or the DASH button.", "It spends 30% from the selected cell. Try a dash."],
+    }),
+    Object.freeze({
+      title: "CALVING ICEBERG",
+      lines: ["An amber warning marks the iceberg's path.", "Steer clear of the lane and let the berg pass."],
+    }),
+  ]);
   const LEVELS = Object.freeze({
     1: Object.freeze({
       number: 1,
@@ -99,9 +130,25 @@
   ]);
 
   function createInitialSimulationState() {
+    const tutorialActive = selectedLevel === 1;
     return {
       simulationTime: 0,
       rotorAngle: 0,
+      tutorial: {
+        active: tutorialActive,
+        completed: false,
+        stepIndex: 0,
+        stepElapsed: 0,
+        moveDistance: 0,
+        rotorPhase: true,
+        flipBaseline: 0,
+        sawInterrupt: false,
+        alignmentObservedTime: 0,
+        batteryBaseline: 0,
+        dashBaseline: 0,
+        hazardsPassed: 0,
+        completionRemaining: 0,
+      },
       rig: {
         normX: 0.5,
         normY: 0.5,
@@ -124,8 +171,8 @@
       },
       batteries: {
         ready: true,
-        primary: 100,
-        secondary: 100,
+        primary: tutorialActive ? 72 : 100,
+        secondary: tutorialActive ? 54 : 100,
         activeBank: "primary",
         dashBank: null,
         dashRemaining: 0,
@@ -740,6 +787,42 @@
     }
   }
 
+  function drawTutorialGuide(width, height, compact) {
+    const tutorial = simState.tutorial;
+    if (!tutorial.active && tutorial.completionRemaining <= 0) return;
+
+    const stepIndex = tutorial.active ? tutorial.stepIndex : TUTORIAL_STEPS.length - 1;
+    const step = TUTORIAL_STEPS[stepIndex];
+    const x = compact ? 12 : 22;
+    const y = height - (compact ? 190 : 190);
+    const panelWidth = Math.min(compact ? width - 24 : 390, width - x * 2);
+    const panelHeight = 82;
+    roundedRectPath(x, y, panelWidth, panelHeight, 10);
+    context.fillStyle = "rgba(6, 19, 28, 0.92)";
+    context.fill();
+    context.strokeStyle = tutorial.active ? "rgba(116, 232, 245, 0.7)" : "rgba(79, 209, 197, 0.75)";
+    context.lineWidth = 1.2;
+    context.stroke();
+
+    const title = tutorial.active
+      ? `TRAINING  ${String(stepIndex + 1).padStart(2, "0")} / ${String(TUTORIAL_STEPS.length).padStart(2, "0")}   ·   ${step.title}`
+      : "TUTORIAL COMPLETE   ·   ICEBERG HAZARDS ACTIVE";
+    drawText(title, x + 12, y + 17, `700 ${compact ? "9px" : "10px"} Consolas, monospace`, "#74e8f5", "left");
+
+    const lines = tutorial.active ? step.lines : ["You have learned the rig controls. Keep both cells charged", "and watch for amber iceberg warnings in the channel."];
+    lines.forEach((line, index) => {
+      drawText(line, x + 12, y + 39 + index * 14, `${compact ? "9px" : "10px"} 'Segoe UI', system-ui, sans-serif`, "#dff6fb", "left");
+    });
+
+    const gap = 4;
+    const segmentWidth = (panelWidth - 24 - gap * (TUTORIAL_STEPS.length - 1)) / TUTORIAL_STEPS.length;
+    for (let index = 0; index < TUTORIAL_STEPS.length; index += 1) {
+      roundedRectPath(x + 12 + index * (segmentWidth + gap), y + panelHeight - 8, segmentWidth, 3, 1.5);
+      context.fillStyle = index <= stepIndex ? "#74e8f5" : "rgba(223, 246, 251, 0.2)";
+      context.fill();
+    }
+  }
+
   function drawEngineOverlay(width, height) {
     const compact = width < 440;
     if (state !== STATES.PLAYING) {
@@ -780,6 +863,7 @@
         `${compact ? "9px" : "10px"} Consolas, monospace`,
         "#7794a0"
       );
+      drawTutorialGuide(width, height, compact);
       return;
     }
 
@@ -830,6 +914,7 @@
     simState.commutator.flipCount += 1;
     simState.commutator.flipFeedbackRemaining = BRUSH_FLIP_FEEDBACK_DURATION;
     simState.commutator.dcFlowing = evaluateCommutatorAlignment();
+    updateTutorialProgress(0);
     statusEl.textContent = simState.commutator.dcFlowing
       ? "Brushes aligned. Direct current flowing."
       : "Brushes flipped. Polarity misaligned; flip again to restore direct current.";
@@ -842,6 +927,7 @@
     if (bankKey !== "primary" && bankKey !== "secondary") return false;
     simState.batteries.activeBank = bankKey;
     statusEl.textContent = bankKey === "primary" ? "Cell A (Port) selected." : "Cell B (Starboard) selected.";
+    updateTutorialProgress(0);
     render();
     return true;
   }
@@ -985,6 +1071,10 @@
   function updateIcebergHazards(deltaTime) {
     const levelConfig = LEVELS[selectedLevel];
     const iceState = simState.icebergs;
+    if (simState.tutorial.active && simState.tutorial.stepIndex < TUTORIAL_STEPS.length - 1) {
+      iceState.activeCount = 0;
+      return;
+    }
     if (iceState.invulnerableRemaining > 0) {
       iceState.invulnerableRemaining = Math.max(0, iceState.invulnerableRemaining - deltaTime);
     }
@@ -1015,22 +1105,29 @@
       const dx = rigGeom.centerX - icePos.x;
       const dy = rigGeom.centerY - icePos.y;
       const hitDist = rigGeom.radius * 0.85 + icePos.radius * 0.85;
-      if (iceState.invulnerableRemaining === 0 && Math.hypot(dx, dy) < hitDist) {
-        iceState.invulnerableRemaining = 1.0;
-        iceState.collisionCount += 1;
-        const bank = simState.batteries.activeBank;
-        simState.batteries[bank] = Math.max(0, simState.batteries[bank] - levelConfig.penaltyDrain);
-        if (simState.batteries[bank] <= LOW_BATTERY_THRESHOLD) {
-          simState.batteries.lowWarningTime = 0.75;
+      const collided = Math.hypot(dx, dy) < hitDist;
+      if (collided) {
+        iceberg.hitRig = true;
+        if (iceState.invulnerableRemaining === 0) {
+          iceState.invulnerableRemaining = 1.0;
+          iceState.collisionCount += 1;
+          const bank = simState.batteries.activeBank;
+          simState.batteries[bank] = Math.max(0, simState.batteries[bank] - levelConfig.penaltyDrain);
+          if (simState.batteries[bank] <= LOW_BATTERY_THRESHOLD) {
+            simState.batteries.lowWarningTime = 0.75;
+          }
+          const pushLen = Math.max(1, Math.hypot(dx, dy));
+          simState.rig.vx = (dx / pushLen) * 0.65;
+          simState.rig.vy = (dy / pushLen) * 0.65;
+          statusEl.textContent = `Iceberg collision! ${levelConfig.penaltyDrain}% battery surge drain.`;
         }
-        const pushLen = Math.max(1, Math.hypot(dx, dy));
-        simState.rig.vx = (dx / pushLen) * 0.65;
-        simState.rig.vy = (dy / pushLen) * 0.65;
-        statusEl.textContent = `Iceberg collision! ${levelConfig.penaltyDrain}% battery surge drain.`;
       }
 
       if (iceberg.normY > 1.15) {
         iceState.items.splice(i, 1);
+        if (simState.tutorial.active && simState.tutorial.stepIndex === TUTORIAL_STEPS.length - 1 && !iceberg.hitRig) {
+          simState.tutorial.hazardsPassed += 1;
+        }
       }
     }
     iceState.activeCount = iceState.items.length;
@@ -1038,6 +1135,8 @@
 
   function updateSimulationSystems(deltaTime) {
     simState.simulationTime += deltaTime;
+    const previousX = simState.rig.normX;
+    const previousY = simState.rig.normY;
     simState.commutator.flipFeedbackRemaining = Math.max(
       0,
       simState.commutator.flipFeedbackRemaining - deltaTime
@@ -1071,14 +1170,102 @@
     } else if (simState.commutator.dcFlowing) {
       const activeRate = BATTERY_RECOVERY_ACTIVE;
       const standbyRate = BATTERY_RECOVERY_STANDBY;
+      const secondaryCap = simState.tutorial.active && simState.tutorial.stepIndex < 4
+        ? TUTORIAL_PRE_BATTERY_CAP
+        : 100;
       simState.batteries.primary = Math.min(
         100,
         simState.batteries.primary + (simState.batteries.activeBank === "primary" ? activeRate : standbyRate) * deltaTime
       );
       simState.batteries.secondary = Math.min(
-        100,
+        secondaryCap,
         simState.batteries.secondary + (simState.batteries.activeBank === "secondary" ? activeRate : standbyRate) * deltaTime
       );
+    }
+
+    simState.tutorial.moveDistance += Math.hypot(simState.rig.normX - previousX, simState.rig.normY - previousY);
+    updateTutorialProgress(deltaTime);
+  }
+
+  function setTutorialStep(stepIndex) {
+    const tutorial = simState.tutorial;
+    tutorial.stepIndex = stepIndex;
+    tutorial.stepElapsed = 0;
+    if (stepIndex === 1) tutorial.rotorPhase = Math.cos(simState.rotorAngle) >= 0;
+    if (stepIndex === 2) tutorial.flipBaseline = simState.commutator.flipCount;
+    if (stepIndex === 3) {
+      tutorial.sawInterrupt = false;
+      tutorial.alignmentObservedTime = 0;
+    }
+    if (stepIndex === 4) tutorial.batteryBaseline = simState.batteries.secondary;
+    if (stepIndex === 5) tutorial.dashBaseline = simState.batteries.dashCount;
+    if (stepIndex === TUTORIAL_STEPS.length - 1) simState.icebergs.spawnTimer = 0.65;
+  }
+
+  function completeTutorial() {
+    const tutorial = simState.tutorial;
+    if (!tutorial.active) return;
+    tutorial.active = false;
+    tutorial.completed = true;
+    tutorial.stepIndex = TUTORIAL_STEPS.length - 1;
+    tutorial.completionRemaining = 7;
+    statusEl.textContent = "Level 1 tutorial complete. Iceberg hazards are now active.";
+  }
+
+  function updateTutorialProgress(deltaTime) {
+    const tutorial = simState.tutorial;
+    if (!tutorial.active) {
+      if (tutorial.completionRemaining > 0 && state === STATES.PLAYING) {
+        tutorial.completionRemaining = Math.max(0, tutorial.completionRemaining - deltaTime);
+      }
+      return;
+    }
+
+    tutorial.stepElapsed += deltaTime;
+    let advance = false;
+    switch (tutorial.stepIndex) {
+      case 0:
+        advance = tutorial.moveDistance >= 0.09;
+        break;
+      case 1:
+        advance = tutorial.stepElapsed >= 0.2 && (Math.cos(simState.rotorAngle) >= 0) !== tutorial.rotorPhase;
+        break;
+      case 2:
+        advance = simState.commutator.flipCount > tutorial.flipBaseline;
+        break;
+      case 3:
+        if (!simState.commutator.dcFlowing) {
+          tutorial.sawInterrupt = true;
+          tutorial.alignmentObservedTime = 0;
+        } else if (tutorial.sawInterrupt) {
+          tutorial.alignmentObservedTime += deltaTime;
+          advance = tutorial.alignmentObservedTime >= 0.6;
+        }
+        break;
+      case 4:
+        advance = simState.batteries.activeBank === "secondary" &&
+          simState.batteries.secondary >= tutorial.batteryBaseline + 1.5;
+        break;
+      case 5:
+        advance = simState.batteries.dashCount > tutorial.dashBaseline;
+        break;
+      case 6:
+        if (tutorial.hazardsPassed > 0) {
+          completeTutorial();
+          return;
+        }
+        break;
+      default:
+        return;
+    }
+
+    if (advance) {
+      const nextStep = tutorial.stepIndex + 1;
+      if (nextStep < TUTORIAL_STEPS.length) {
+        setTutorialStep(nextStep);
+        const next = TUTORIAL_STEPS[nextStep];
+        statusEl.textContent = `Level 1 tutorial ${nextStep + 1} of ${TUTORIAL_STEPS.length}: ${next.title.toLowerCase()}.`;
+      }
     }
   }
 
@@ -1146,8 +1333,12 @@
       statusEl.textContent = "Main menu. Select Start Simulation or How to Play.";
       startButton.focus({ preventScroll: true });
     } else if (state === STATES.PLAYING) {
-      canvas.setAttribute("aria-label", "Simulation active. Press Escape, Space, or P to pause.");
-      statusEl.textContent = "Simulation active. Press Escape, Space, or P to pause.";
+      canvas.setAttribute("aria-label", simState.tutorial.active
+        ? `Level 1 tutorial, step ${simState.tutorial.stepIndex + 1} of ${TUTORIAL_STEPS.length}. Press Escape, Space, or P to pause.`
+        : "Simulation active. Press Escape, Space, or P to pause.");
+      statusEl.textContent = simState.tutorial.active
+        ? `Level 1 tutorial 1 of ${TUTORIAL_STEPS.length}: pilot the rig.`
+        : "Simulation active. Press Escape, Space, or P to pause.";
       canvas.focus({ preventScroll: true });
     } else if (state === STATES.PAUSED) {
       canvas.setAttribute("aria-label", "Simulation paused. Press Escape, Space, or P to resume.");
@@ -1436,6 +1627,12 @@
         collisionCount: simState.icebergs.collisionCount,
         invulnerableRemaining: simState.icebergs.invulnerableRemaining,
         items: simState.icebergs.items.map((item) => Object.freeze({ ...item })),
+      }),
+      tutorial: Object.freeze({
+        active: simState.tutorial.active,
+        completed: simState.tutorial.completed,
+        stepIndex: simState.tutorial.stepIndex,
+        hazardsPassed: simState.tutorial.hazardsPassed,
       }),
     }),
     getInputSnapshot: () => Object.freeze({
