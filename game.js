@@ -108,7 +108,7 @@
       name: "GLACIER SURGE",
       spawnInterval: 2.0,
       icebergSpeed: 0.36,
-      warningDuration: 0.95,
+      warningDuration: 1.25,
       maxActive: 4,
       penaltyDrain: 24,
     }),
@@ -186,6 +186,8 @@
         laneFrom: selectedLevel === 2 ? "port" : null,
         laneSwitchRemaining: 0,
         laneSwitchFeedbackRemaining: 0,
+        laneSwitchBlockedRemaining: 0,
+        laneSwitchBlockedLane: null,
         vx: 0,
         vy: 0,
         facingX: 1,
@@ -593,6 +595,20 @@
       };
       drawLaneLabel("port", "PORT");
       drawLaneLabel("starboard", "STARBOARD");
+      if (simState.rig.laneSwitchBlockedRemaining > 0 && simState.rig.laneSwitchBlockedLane) {
+        const blockedLane = simState.rig.laneSwitchBlockedLane;
+        const laneBounds = getLaneBounds(bounds, blockedLane);
+        const labelWidth = Math.min(112, laneBounds.laneRight - laneBounds.laneLeft - 12);
+        const labelX = (laneBounds.laneLeft + laneBounds.laneRight - labelWidth) / 2;
+        roundedRectPath(labelX, labelY, labelWidth, 22, 8);
+        context.fillStyle = "rgba(61, 37, 20, 0.94)";
+        context.fill();
+        context.strokeStyle = "rgba(245, 166, 91, 0.95)";
+        context.lineWidth = 1.8;
+        context.stroke();
+        drawText(`${blockedLane === "port" ? "PORT" : "STBD"} Â· BLOCKED`, labelX + labelWidth / 2, labelY + 11,
+          `700 ${bounds.compact ? "8px" : "9px"} Consolas, monospace`, "#f5a65b");
+      }
       context.restore();
       return;
     }
@@ -726,13 +742,49 @@
     return { x, y, radius };
   }
 
+  function rigNormXAtScreenX(screenX, bounds) {
+    const rig = simState.rig;
+    const fromBounds = getLaneBounds(bounds, rig.laneFrom || rig.lane || "port");
+    const toBounds = getLaneBounds(bounds, rig.lane || "port");
+    const blend = selectedLevel === 2
+      ? Math.max(0, Math.min(1, 1 - rig.laneSwitchRemaining / LANE_SWITCH_DURATION))
+      : 0;
+    const minX = fromBounds.minX + (toBounds.minX - fromBounds.minX) * blend;
+    const span = (fromBounds.maxX - fromBounds.minX) +
+      ((toBounds.maxX - toBounds.minX) - (fromBounds.maxX - fromBounds.minX)) * blend;
+    return span > 0 ? Math.max(0, Math.min(1, (screenX - minX) / span)) : rig.normX;
+  }
+
+  function resolveLevel2IcebergImpact(iceberg, position, rigGeometry, dx, dy, hitDistance) {
+    const rig = simState.rig;
+    const distance = Math.hypot(dx, dy);
+    let normalX = distance > 0.001 ? dx / distance : 0;
+    let normalY = distance > 0.001 ? dy / distance : -1;
+    if (distance <= 0.001 && Math.hypot(rig.vx, rig.vy) > 0.001) {
+      const speed = Math.hypot(rig.vx, rig.vy);
+      normalX = -rig.vx / speed;
+      normalY = -rig.vy / speed;
+    }
+
+    const rect = canvas.getBoundingClientRect();
+    const bounds = getChannelBounds(rect.width, rect.height);
+    const separation = hitDistance + 1;
+    const correctedX = position.x + normalX * separation;
+    const correctedY = Math.max(bounds.minY, Math.min(bounds.maxY, position.y + normalY * separation));
+    rig.normX = rigNormXAtScreenX(correctedX, bounds);
+    rig.normY = (correctedY - bounds.minY) / Math.max(1, bounds.maxY - bounds.minY);
+    rig.vx = 0;
+    rig.vy = 0;
+    rig.speedRatio = 0;
+  }
+
   function drawIcebergHazards(width, height) {
     const bounds = getChannelBounds(width, height);
     simState.icebergs.items.forEach((iceberg) => {
       const { x, y, radius } = getIcebergScreenPosition(iceberg, bounds);
       if (iceberg.warningRemaining > 0) {
         const pulse = 0.55 + 0.45 * Math.sin(elapsedTime * 12);
-        const warnY = bounds.channelTop + (selectedLevel === 2 ? 40 : 14);
+        const warnY = bounds.channelTop + (selectedLevel === 2 ? 72 : 14);
         context.save();
         context.setLineDash([4, 5]);
         context.strokeStyle = `rgba(245, 166, 91, ${0.28 * pulse})`;
@@ -751,6 +803,9 @@
         context.fillStyle = `rgba(245, 166, 91, ${0.75 * pulse})`;
         context.fill();
         drawText("!", x, warnY + 2, "700 10px Consolas, monospace", "#061620");
+        if (selectedLevel === 2) {
+          drawText(iceberg.lane === "port" ? "PORT" : "STBD", x, warnY + 19, "700 8px Consolas, monospace", "#f5a65b");
+        }
         context.restore();
         return;
       }
@@ -1234,13 +1289,53 @@
     if (state !== STATES.PLAYING || selectedLevel !== 2) return false;
     const rig = simState.rig;
     if (rig.laneSwitchRemaining > 0) return false;
+    const destinationLane = rig.lane === "port" ? "starboard" : "port";
+    if (findLaneSwitchBlocker(destinationLane)) {
+      rig.laneSwitchBlockedRemaining = 0.9;
+      rig.laneSwitchBlockedLane = destinationLane;
+      statusEl.textContent = `Lane switch blocked: an active iceberg occupies the ${destinationLane} lane.`;
+      render();
+      return false;
+    }
+    rig.laneSwitchBlockedRemaining = 0;
+    rig.laneSwitchBlockedLane = null;
     rig.laneFrom = rig.lane;
-    rig.lane = rig.lane === "port" ? "starboard" : "port";
+    rig.lane = destinationLane;
     rig.laneSwitchRemaining = LANE_SWITCH_DURATION;
     rig.laneSwitchFeedbackRemaining = 0.65;
     statusEl.textContent = `Switching to ${rig.lane === "port" ? "Port" : "Starboard"}; target charging pauses during lane transfer.`;
     render();
     return true;
+  }
+
+  function distanceToSegment(pointX, pointY, startX, startY, endX, endY) {
+    const segmentX = endX - startX;
+    const segmentY = endY - startY;
+    const lengthSquared = segmentX * segmentX + segmentY * segmentY;
+    const projection = lengthSquared === 0
+      ? 0
+      : Math.max(0, Math.min(1, ((pointX - startX) * segmentX + (pointY - startY) * segmentY) / lengthSquared));
+    const nearestX = startX + projection * segmentX;
+    const nearestY = startY + projection * segmentY;
+    return Math.hypot(pointX - nearestX, pointY - nearestY);
+  }
+
+  function findLaneSwitchBlocker(destinationLane) {
+    const rect = canvas.getBoundingClientRect();
+    const bounds = getChannelBounds(rect.width, rect.height);
+    const rig = simState.rig;
+    const currentGeometry = getRigGeometry(rect.width, rect.height);
+    const destinationBounds = getLaneBounds(bounds, destinationLane);
+    const destinationX = destinationBounds.minX + rig.normX * (destinationBounds.maxX - destinationBounds.minX);
+    const startX = currentGeometry.centerX;
+    const startY = currentGeometry.centerY;
+
+    return simState.icebergs.items.find((iceberg) => {
+      if (iceberg.warningRemaining > 0 || (iceberg.lane !== rig.lane && iceberg.lane !== destinationLane)) return false;
+      const position = getIcebergScreenPosition(iceberg, bounds);
+      const blockingDistance = currentGeometry.radius * 0.85 + position.radius * 0.85 + 4;
+      return distanceToSegment(position.x, position.y, startX, startY, destinationX, startY) < blockingDistance;
+    });
   }
 
   function getMovementInputVector() {
@@ -1307,6 +1402,8 @@
     if (selectedLevel === 2) {
       rig.laneSwitchRemaining = Math.max(0, rig.laneSwitchRemaining - deltaTime);
       rig.laneSwitchFeedbackRemaining = Math.max(0, rig.laneSwitchFeedbackRemaining - deltaTime);
+      rig.laneSwitchBlockedRemaining = Math.max(0, rig.laneSwitchBlockedRemaining - deltaTime);
+      if (rig.laneSwitchBlockedRemaining === 0) rig.laneSwitchBlockedLane = null;
       if (rig.laneSwitchRemaining === 0) rig.laneFrom = rig.lane;
     }
     const moveVec = getMovementInputVector();
@@ -1408,8 +1505,8 @@
     }
 
     const bounds = canvas.getBoundingClientRect();
-    const rigGeom = getRigGeometry(bounds.width, bounds.height);
-    const channelBounds = rigGeom.bounds;
+    const initialRigGeom = getRigGeometry(bounds.width, bounds.height);
+    const channelBounds = initialRigGeom.bounds;
 
     for (let i = iceState.items.length - 1; i >= 0; i -= 1) {
       const iceberg = iceState.items[i];
@@ -1421,17 +1518,24 @@
       iceberg.normY += iceberg.speed * deltaTime;
       iceberg.rotation = (iceberg.rotation + deltaTime * 0.35) % (Math.PI * 2);
 
+      const rigGeom = selectedLevel === 2
+        ? getRigGeometry(bounds.width, bounds.height)
+        : initialRigGeom;
       const icePos = getIcebergScreenPosition(iceberg, channelBounds);
       const dx = rigGeom.centerX - icePos.x;
       const dy = rigGeom.centerY - icePos.y;
       const hitDist = rigGeom.radius * 0.85 + icePos.radius * 0.85;
       const sharesLane = selectedLevel !== 2 ||
         iceberg.lane === simState.rig.lane ||
-        simState.rig.laneSwitchRemaining > 0;
+        (simState.rig.laneSwitchRemaining > 0 && iceberg.lane === simState.rig.laneFrom);
       const collided = sharesLane && Math.hypot(dx, dy) < hitDist;
       if (collided) {
+        const newContact = !iceberg.contactingRig;
         iceberg.hitRig = true;
-        if (iceState.invulnerableRemaining === 0) {
+        if (selectedLevel === 2) {
+          resolveLevel2IcebergImpact(iceberg, icePos, rigGeom, dx, dy, hitDist);
+        }
+        if (iceState.invulnerableRemaining === 0 && (selectedLevel !== 2 || newContact)) {
           iceState.invulnerableRemaining = 1.0;
           iceState.collisionCount += 1;
           const bank = simState.batteries.activeBank;
@@ -1439,12 +1543,17 @@
           if (simState.batteries[bank] <= LOW_BATTERY_THRESHOLD) {
             simState.batteries.lowWarningTime = 0.75;
           }
-          const pushLen = Math.max(1, Math.hypot(dx, dy));
-          simState.rig.vx = (dx / pushLen) * 0.65;
-          simState.rig.vy = (dy / pushLen) * 0.65;
-          statusEl.textContent = `Iceberg collision! ${levelConfig.penaltyDrain}% battery surge drain.`;
+          if (selectedLevel !== 2) {
+            const pushLen = Math.max(1, Math.hypot(dx, dy));
+            simState.rig.vx = (dx / pushLen) * 0.65;
+            simState.rig.vy = (dy / pushLen) * 0.65;
+          }
+          statusEl.textContent = selectedLevel === 2
+            ? `Impact! ${iceberg.lane === "port" ? "Port" : "Starboard"} iceberg blocks the lane; ${levelConfig.penaltyDrain}% battery surge drained.`
+            : `Iceberg collision! ${levelConfig.penaltyDrain}% battery surge drain.`;
         }
       }
+      if (selectedLevel === 2) iceberg.contactingRig = collided;
 
       if (iceberg.normY > 1.15) {
         iceState.items.splice(i, 1);
