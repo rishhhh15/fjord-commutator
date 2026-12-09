@@ -887,7 +887,8 @@
         : switching ? "rgba(245, 166, 91, 0.85)" : target.active ? color : "rgba(223, 246, 251, 0.27)";
       context.lineWidth = target.active || complete || switching ? 1.4 : 1;
       context.stroke();
-      drawText(`${displayLabel} ${stateLabel}`, x + 6, cardY + 8, `700 ${bounds.compact ? "7px" : "8px"} Consolas, monospace`, color, "left");
+      const progressLabel = `${Math.min(target.progressSeconds, target.requiredSeconds).toFixed(1)}/${target.requiredSeconds}s`;
+      drawText(`${displayLabel} ${progressLabel} ${stateLabel}`, x + 6, cardY + 8, `700 ${bounds.compact ? "7px" : "8px"} Consolas, monospace`, color, "left");
 
       const progressX = x + 6;
       const progressY = cardY + 15;
@@ -1054,7 +1055,7 @@
       const { x, y, radius } = getIcebergScreenPosition(iceberg, bounds);
       if (iceberg.warningRemaining > 0) {
         const pulse = 0.55 + 0.45 * Math.sin(elapsedTime * 12);
-        const warnY = bounds.channelTop + (selectedLevel === 2 ? 72 : 14);
+        const warnY = bounds.channelTop + (selectedLevel === 2 ? 94 : 14);
         context.save();
         context.setLineDash([4, 5]);
         context.strokeStyle = `rgba(245, 166, 91, ${0.28 * pulse})`;
@@ -1074,7 +1075,17 @@
         context.fill();
         drawText("!", x, warnY + 2, "700 10px Consolas, monospace", "#061620");
         if (selectedLevel === 2) {
-          drawText(iceberg.lane === "port" ? "PORT" : "STBD", x, warnY + 19, "700 8px Consolas, monospace", "#f5a65b");
+          const lane = getLaneBounds(bounds, iceberg.lane);
+          const bannerW = Math.min(140, lane.laneRight - lane.laneLeft - 10);
+          const bannerX = Math.max(lane.laneLeft + 5, Math.min(x - bannerW / 2, lane.laneRight - bannerW - 5));
+          roundedRectPath(bannerX, bounds.channelTop + 60, bannerW, 18, 5);
+          context.fillStyle = `rgba(66, 39, 19, ${0.7 + 0.2 * pulse})`;
+          context.fill();
+          context.strokeStyle = "rgba(245, 166, 91, 0.95)";
+          context.lineWidth = 1;
+          context.stroke();
+          const laneLabel = iceberg.lane === "port" ? "PORT" : "STARBOARD";
+          drawText(`CALVING: ${laneLabel}`, bannerX + bannerW / 2, bounds.channelTop + 69, "700 7px Consolas, monospace", "#ffd19a");
         }
         context.restore();
         return;
@@ -1320,12 +1331,11 @@
       "left"
     );
 
-    const statusTag = isLow ? "LOW" : isDashing ? "DASH" : isActive ? "ACTIVE" : `${Math.round(clamped)}%`;
     drawText(
       isLow ? `LOW ${Math.round(clamped)}%` : `${Math.round(clamped)}%`,
       x + width - pad,
       headerY,
-      `700 ${compact ? "9px" : "10px"} Consolas, monospace`,
+      `700 10px Consolas, monospace`,
       isLow ? "#ffad91" : "#f2f9fb",
       "right"
     );
@@ -1344,16 +1354,23 @@
       context.fill();
     }
 
-    if (!compact) {
-      drawText(
-        isActive ? "SELECTED CELL" : statusTag === "LOW" ? "RECHARGE NEEDED" : "STANDBY",
-        x + pad,
-        y + height - 8,
-        "8px Consolas, monospace",
-        isLow && lowWarningTime > 0 ? "#ffad91" : "#7794a0",
-        "left"
-      );
-    }
+    const feedback = lowWarningTime > 0 && isLow
+      ? "LOW BATTERY - RECOVER"
+      : isLow
+        ? "LOW - RECHARGE"
+        : isDashing
+          ? "DASH DRAIN"
+          : simState.commutator.dcFlowing && clamped < 100
+            ? "RECOVERING"
+            : isActive ? "SELECTED" : "STANDBY";
+    drawText(
+      feedback,
+      x + pad,
+      y + height - (compact ? 3 : 8),
+      `${compact ? "7px" : "8px"} Consolas, monospace`,
+      isLow && lowWarningTime > 0 ? "#ffad91" : isLow ? "#ff8a65" : "#7794a0",
+      "left"
+    );
   }
 
   function drawDualBatteries(width, compact) {
@@ -1361,7 +1378,7 @@
     if (width < 560) {
       const gap = 8;
       const gaugeW = (width - 28 - gap) / 2;
-      const gaugeH = 38;
+      const gaugeH = 43;
       const y = 88;
       drawBatteryGauge("CELL A", "primary", primary, 14, y, gaugeW, gaugeH, true);
       drawBatteryGauge("CELL B", "secondary", secondary, 14 + gaugeW + gap, y, gaugeW, gaugeH, true);
@@ -1375,17 +1392,9 @@
   }
 
   function drawObjectiveProgress(compact) {
-    const targetProgress = simState.objectives.targets.map((target) => {
-      const label = selectedLevel === 2
-        ? target.id === "port-relay" ? "P" : "S"
-        : target.label;
-      const suffix = selectedLevel === 2 ? "" : "s";
-      return `${label} ${target.progressSeconds.toFixed(1)}/${target.requiredSeconds}${suffix}`;
-    }).join(" · ");
-    const lanePrefix = selectedLevel === 2
-      ? `${simState.rig.lane === "starboard" ? "STARBOARD" : "PORT"} LANE  ·  T+${simState.simulationTime.toFixed(1)}s  ·  `
-      : "";
-    const text = `${lanePrefix}STREAK ${simState.commutator.alignmentStreakTime.toFixed(1)}s  ·  ${targetProgress}`;
+    const text = selectedLevel === 2
+      ? `${simState.rig.lane === "starboard" ? "STARBOARD" : "PORT"} LANE  ·  DC STREAK ${simState.commutator.alignmentStreakTime.toFixed(1)}s`
+      : `RELAY ${Math.min(simState.objectives.targets[0].progressSeconds, simState.objectives.targets[0].requiredSeconds).toFixed(1)}/${simState.objectives.targets[0].requiredSeconds}s  ·  DC STREAK ${simState.commutator.alignmentStreakTime.toFixed(1)}s`;
     drawText(
       text,
       22,
@@ -1414,7 +1423,7 @@
     context.stroke();
 
     const title = tutorial.active
-      ? `TRAINING  ${String(stepIndex + 1).padStart(2, "0")} / ${String(TUTORIAL_STEPS.length).padStart(2, "0")}   ·   ${step.title}`
+      ? `TRAINING ${stepIndex + 1}/${TUTORIAL_STEPS.length} · ${Math.round(getTutorialProgressRatio(tutorial) * 100)}% · ${step.title}`
       : "TUTORIAL COMPLETE   ·   ICEBERG HAZARDS ACTIVE";
     drawText(title, x + 12, y + 17, `700 ${compact ? "9px" : "10px"} Consolas, monospace`, "#74e8f5", "left");
 
@@ -1425,11 +1434,38 @@
 
     const gap = 4;
     const segmentWidth = (panelWidth - 24 - gap * (TUTORIAL_STEPS.length - 1)) / TUTORIAL_STEPS.length;
+    const stepRatio = getTutorialStepRatio(tutorial);
     for (let index = 0; index < TUTORIAL_STEPS.length; index += 1) {
       roundedRectPath(x + 12 + index * (segmentWidth + gap), y + panelHeight - 8, segmentWidth, 3, 1.5);
-      context.fillStyle = index <= stepIndex ? "#74e8f5" : "rgba(223, 246, 251, 0.2)";
+      context.fillStyle = index < stepIndex ? "#74e8f5" : "rgba(223, 246, 251, 0.2)";
       context.fill();
+      if (tutorial.active && index === stepIndex && stepRatio > 0) {
+        roundedRectPath(x + 12 + index * (segmentWidth + gap), y + panelHeight - 8, segmentWidth * stepRatio, 3, 1.5);
+        context.fillStyle = "#74e8f5";
+        context.fill();
+      }
     }
+  }
+
+  function getTutorialStepRatio(tutorial) {
+    if (!tutorial.active) return 1;
+    switch (tutorial.stepIndex) {
+      case 0: return Math.min(1, tutorial.moveDistance / 0.09);
+      case 1: return Math.min(1, tutorial.stepElapsed / 1.4);
+      case 2: return simState.commutator.flipCount > tutorial.flipBaseline ? 1 : 0;
+      case 3: return tutorial.sawInterrupt ? Math.min(1, tutorial.alignmentObservedTime / 0.6) : 0;
+      case 4: return simState.batteries.activeBank === "secondary"
+        ? Math.min(1, Math.max(0, simState.batteries.secondary - tutorial.batteryBaseline) / 1.5)
+        : 0;
+      case 5: return simState.batteries.dashCount > tutorial.dashBaseline ? 1 : 0;
+      case 6: return Math.min(1, tutorial.hazardsPassed);
+      default: return 0;
+    }
+  }
+
+  function getTutorialProgressRatio(tutorial) {
+    if (!tutorial.active) return 1;
+    return Math.min(1, (tutorial.stepIndex + getTutorialStepRatio(tutorial)) / TUTORIAL_STEPS.length);
   }
 
   function drawEngineOverlay(width, height) {
@@ -1452,10 +1488,10 @@
       const activeCharge = simState.batteries[simState.batteries.activeBank];
       const canDash = simState.batteries.dashRemaining === 0 && activeCharge >= DASH_COST;
       const dashLabel = simState.batteries.dashRemaining > 0
-        ? "DASHING..."
+        ? "DASHING · DRAIN"
         : canDash
-          ? `DASH (-${DASH_COST}%)`
-          : "LOW CHARGE";
+          ? `DASH READY · -${DASH_COST}%`
+          : `DASH NEEDS ${DASH_COST}%`;
 
       if (compact) {
         const btnW = (width - 36) / 2;
@@ -1519,8 +1555,13 @@
         `${compact ? "9px" : "11px"} Consolas, monospace`,
         "#98b4bf"
       );
-      drawButton("RESTART LEVEL", "restart", width / 2 - 92, height * 0.55, 184, 38, true);
-      drawButton("MAIN MENU", "menu", width / 2 - 92, height * 0.55 + 50, 184, 36, false);
+      if (selectedLevel === 2) {
+        drawText("PORT TARGET 20/20s  ·  STARBOARD TARGET 20/20s", width / 2, height * 0.51, `${compact ? "8px" : "10px"} Consolas, monospace`, "#74e8f5");
+      } else {
+        drawText("RELAY TARGET COMPLETE  ·  12/12s", width / 2, height * 0.51, `${compact ? "9px" : "10px"} Consolas, monospace`, "#74e8f5");
+      }
+      drawButton("RESTART LEVEL", "restart", width / 2 - 92, height * 0.58, 184, 38, true);
+      drawButton("MAIN MENU", "menu", width / 2 - 92, height * 0.58 + 50, 184, 36, false);
       return;
     }
 
@@ -1528,8 +1569,9 @@
       context.fillStyle = "rgba(18, 12, 16, 0.76)";
       context.fillRect(0, 0, width, height);
       drawText("BATTERY FAILURE", width / 2, height * 0.31, "700 28px 'Segoe UI', system-ui, sans-serif", "#f5a65b");
-      drawText("Both battery cells are depleted.", width / 2, height * 0.41, "14px 'Segoe UI', system-ui, sans-serif", "#f2f9fb");
-      drawText("The commutator can no longer sustain the rig.", width / 2, height * 0.47, `${compact ? "10px" : "12px"} 'Segoe UI', system-ui, sans-serif`, "#98b4bf");
+      drawText("Both battery cells are depleted.", width / 2, height * 0.41, `${compact ? "12px" : "14px"} 'Segoe UI', system-ui, sans-serif`, "#f2f9fb");
+      drawText("DC interrupted; target charging has stopped.", width / 2, height * 0.47, `${compact ? "10px" : "12px"} 'Segoe UI', system-ui, sans-serif`, "#98b4bf");
+      drawText(`CELL A ${Math.round(simState.batteries.primary)}%  ·  CELL B ${Math.round(simState.batteries.secondary)}%`, width / 2, height * 0.51, `${compact ? "8px" : "10px"} Consolas, monospace`, "#ffad91");
       drawButton("RESTART LEVEL", "restart", width / 2 - 92, height * 0.55, 184, 38, true);
       drawButton("MAIN MENU", "menu", width / 2 - 92, height * 0.55 + 50, 184, 36, false);
     }
@@ -1969,9 +2011,15 @@
     }
 
     if (batteryLevelsAtFrameStart.primary > LOW_BATTERY_THRESHOLD &&
-      simState.batteries.primary <= LOW_BATTERY_THRESHOLD) playGameSound("batteryWarning");
+      simState.batteries.primary <= LOW_BATTERY_THRESHOLD) {
+      simState.batteries.lowWarningTime = 0.75;
+      playGameSound("batteryWarning");
+    }
     if (batteryLevelsAtFrameStart.secondary > LOW_BATTERY_THRESHOLD &&
-      simState.batteries.secondary <= LOW_BATTERY_THRESHOLD) playGameSound("batteryWarning");
+      simState.batteries.secondary <= LOW_BATTERY_THRESHOLD) {
+      simState.batteries.lowWarningTime = 0.75;
+      playGameSound("batteryWarning");
+    }
 
     // A simultaneous depletion is terminal before current can recharge either cell.
     if (checkBatteryFailure()) return;
