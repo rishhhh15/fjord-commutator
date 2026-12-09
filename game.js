@@ -123,8 +123,8 @@
     2: Object.freeze({
       requiredAlignedSeconds: 20,
       targets: Object.freeze([
-        Object.freeze({ id: "port-relay", label: "PORT" }),
-        Object.freeze({ id: "starboard-relay", label: "STBD" }),
+        Object.freeze({ id: "port-relay", label: "PORT", lane: "port", normX: 0.5, normY: 0.32 }),
+        Object.freeze({ id: "starboard-relay", label: "STARBOARD", lane: "starboard", normX: 0.5, normY: 0.68 }),
       ]),
     }),
   });
@@ -153,6 +153,7 @@
         ...target,
         requiredSeconds: objective.requiredAlignedSeconds,
         progressSeconds: 0,
+        active: false,
       })),
     };
   }
@@ -609,6 +610,75 @@
     context.restore();
   }
 
+  function getObjectiveTargetPosition(target, bounds) {
+    const lane = getLaneBounds(bounds, target.lane);
+    return {
+      x: lane.minX + target.normX * (lane.maxX - lane.minX),
+      y: bounds.minY + target.normY * (bounds.maxY - bounds.minY),
+    };
+  }
+
+  function drawLevel2Targets(width, height) {
+    if (selectedLevel !== 2) return;
+    const bounds = getChannelBounds(width, height);
+    const cardY = bounds.channelTop + 34;
+    const cardH = 24;
+
+    simState.objectives.targets.forEach((target) => {
+      const lane = getLaneBounds(bounds, target.lane);
+      const x = lane.laneLeft + 7;
+      const cardW = lane.laneRight - lane.laneLeft - 14;
+      const complete = target.progressSeconds >= target.requiredSeconds;
+      const color = complete ? "#4fd1c5" : target.active ? "#74e8f5" : "#98b4bf";
+      const stateLabel = complete
+        ? "COMPLETE"
+        : target.active
+          ? simState.commutator.dcFlowing ? "ALIGNING" : "ACTIVE"
+          : "SEEKING";
+      const displayLabel = target.label === "STARBOARD" ? "STBD" : target.label;
+
+      roundedRectPath(x, cardY, cardW, cardH, 6);
+      context.fillStyle = complete ? "rgba(79, 209, 197, 0.17)" : target.active ? "rgba(116, 232, 245, 0.13)" : "rgba(6, 19, 28, 0.72)";
+      context.fill();
+      context.strokeStyle = complete ? "rgba(79, 209, 197, 0.85)" : target.active ? "rgba(116, 232, 245, 0.75)" : "rgba(223, 246, 251, 0.27)";
+      context.lineWidth = target.active || complete ? 1.4 : 1;
+      context.stroke();
+      drawText(`${displayLabel} ${stateLabel}`, x + 6, cardY + 8, `700 ${bounds.compact ? "7px" : "8px"} Consolas, monospace`, color, "left");
+
+      const progressX = x + 6;
+      const progressY = cardY + 15;
+      const progressW = cardW - 12;
+      roundedRectPath(progressX, progressY, progressW, 4, 2);
+      context.fillStyle = "rgba(223, 246, 251, 0.16)";
+      context.fill();
+      const ratio = Math.max(0, Math.min(1, target.progressSeconds / target.requiredSeconds));
+      if (ratio > 0) {
+        roundedRectPath(progressX, progressY, Math.max(3, progressW * ratio), 4, 2);
+        context.fillStyle = color;
+        context.fill();
+      }
+
+      const position = getObjectiveTargetPosition(target, bounds);
+      const markerRadius = Math.max(13, Math.min(19, bounds.radius * 0.4));
+      context.save();
+      context.beginPath();
+      context.arc(position.x, position.y, markerRadius, 0, Math.PI * 2);
+      context.fillStyle = complete ? "rgba(79, 209, 197, 0.22)" : target.active ? "rgba(116, 232, 245, 0.18)" : "rgba(6, 19, 28, 0.72)";
+      context.fill();
+      context.strokeStyle = color;
+      context.lineWidth = complete || target.active ? 2.5 : 1.4;
+      context.setLineDash(complete ? [] : [4, 3]);
+      context.stroke();
+      context.setLineDash([]);
+      context.beginPath();
+      context.arc(position.x, position.y, markerRadius * 0.45, 0, Math.PI * 2);
+      context.fillStyle = color;
+      context.fill();
+      drawText(complete ? "✓" : displayLabel === "PORT" ? "P" : "S", position.x, position.y, "700 10px Consolas, monospace", "#061620");
+      context.restore();
+    });
+  }
+
   function getIcebergScreenPosition(iceberg, bounds) {
     let x;
     if (selectedLevel === 2 && iceberg.lane) {
@@ -1007,6 +1077,7 @@
       drawDcStatusIndicator(width, compact);
       drawDualBatteries(width, compact);
       drawChannelBoundaries(width, height);
+      drawLevel2Targets(width, height);
       drawIcebergHazards(width, height);
       drawCommutatorRig(width, height);
 
@@ -1360,6 +1431,23 @@
       simState.objectives.targets.every((target) => target.progressSeconds >= target.requiredSeconds);
   }
 
+  function updateLevel2TargetProgress(deltaTime) {
+    const bounds = canvas.getBoundingClientRect();
+    const channel = getChannelBounds(bounds.width, bounds.height);
+    const rig = getRigGeometry(bounds.width, bounds.height);
+    simState.objectives.targets.forEach((target) => {
+      const position = getObjectiveTargetPosition(target, channel);
+      const complete = target.progressSeconds >= target.requiredSeconds;
+      const inCorrectLane = target.lane === simState.rig.lane && simState.rig.laneSwitchRemaining === 0;
+      const inRange = inCorrectLane && Math.hypot(rig.centerX - position.x, rig.centerY - position.y) <= rig.radius * 0.78 + 18;
+      target.active = !complete && inRange;
+      if (target.active && simState.commutator.dcFlowing) {
+        target.progressSeconds = Math.min(target.requiredSeconds, target.progressSeconds + deltaTime);
+        if (target.progressSeconds >= target.requiredSeconds) target.active = false;
+      }
+    });
+  }
+
   function checkBatteryFailure() {
     if (!batteriesDepleted()) return false;
     transitionTo(STATES.GAME_OVER);
@@ -1386,14 +1474,18 @@
     if (simState.commutator.dcFlowing) {
       simState.commutator.alignmentTime += deltaTime;
       simState.commutator.alignmentStreakTime += deltaTime;
+    } else {
+      simState.commutator.alignmentStreakTime = 0;
+    }
+    if (selectedLevel === 2) {
+      updateLevel2TargetProgress(deltaTime);
+    } else if (simState.commutator.dcFlowing) {
       simState.objectives.targets.forEach((target) => {
         target.progressSeconds = Math.min(
           target.requiredSeconds,
           target.progressSeconds + deltaTime
         );
       });
-    } else {
-      simState.commutator.alignmentStreakTime = 0;
     }
 
     if (simState.batteries.lowWarningTime > 0) {
