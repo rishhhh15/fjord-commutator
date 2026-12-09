@@ -51,6 +51,7 @@
   });
 
   const MAX_DELTA_TIME = 0.05;
+  const BRUSH_FLIP_FEEDBACK_DURATION = 0.42;
   const DASH_COST = 30;
   const DASH_DURATION = 0.45;
   const LOW_BATTERY_THRESHOLD = 25;
@@ -119,6 +120,7 @@
         dcFlowing: true,
         flipCount: 0,
         alignmentTime: 0,
+        flipFeedbackRemaining: 0,
       },
       batteries: {
         ready: true,
@@ -208,6 +210,18 @@
       primary ? "#061620" : "#f2f9fb"
     );
     hitAreas.push({ action, x, y, width, height });
+  }
+
+  function findHitAreaAt(x, y) {
+    for (let index = hitAreas.length - 1; index >= 0; index -= 1) {
+      const area = hitAreas[index];
+      if (area.shape === "circle") {
+        if (Math.hypot(x - area.centerX, y - area.centerY) <= area.radius) return area;
+      } else if (x >= area.x && x <= area.x + area.width && y >= area.y && y <= area.y + area.height) {
+        return area;
+      }
+    }
+    return null;
   }
 
   function drawGlacierHorizon(width, height) {
@@ -491,13 +505,13 @@
       });
     }
 
-    // Register clickable rig hit area
+    // Register a circular hit area so corners around the rig remain available for movement.
     hitAreas.push({
       action: "flip-brushes",
-      x: centerX - hitRadius,
-      y: centerY - hitRadius,
-      width: hitRadius * 2,
-      height: hitRadius * 2,
+      shape: "circle",
+      centerX,
+      centerY,
+      radius: hitRadius,
     });
 
     context.save();
@@ -526,6 +540,15 @@
     context.strokeStyle = dcFlowing ? "rgba(116, 232, 245, 0.34)" : "rgba(255, 138, 101, 0.58)";
     context.lineWidth = 2;
     context.stroke();
+
+    if (simState.commutator.flipFeedbackRemaining > 0) {
+      const alpha = simState.commutator.flipFeedbackRemaining / BRUSH_FLIP_FEEDBACK_DURATION;
+      context.beginPath();
+      context.arc(0, 0, radius + 25, 0, Math.PI * 2);
+      context.strokeStyle = `rgba(116, 232, 245, ${0.8 * alpha})`;
+      context.lineWidth = 3;
+      context.stroke();
+    }
 
     // Rotating split-ring commutator + armature
     context.save();
@@ -805,6 +828,7 @@
     if (state !== STATES.PLAYING) return false;
     simState.commutator.brushPolarity *= -1;
     simState.commutator.flipCount += 1;
+    simState.commutator.flipFeedbackRemaining = BRUSH_FLIP_FEEDBACK_DURATION;
     simState.commutator.dcFlowing = evaluateCommutatorAlignment();
     statusEl.textContent = simState.commutator.dcFlowing
       ? "Brushes aligned. Direct current flowing."
@@ -1014,6 +1038,10 @@
 
   function updateSimulationSystems(deltaTime) {
     simState.simulationTime += deltaTime;
+    simState.commutator.flipFeedbackRemaining = Math.max(
+      0,
+      simState.commutator.flipFeedbackRemaining - deltaTime
+    );
     const isDashing = simState.batteries.dashRemaining > 0;
     updateRigMovement(deltaTime, isDashing);
     updateIcebergHazards(deltaTime);
@@ -1258,12 +1286,7 @@
     pointerState.y = event.clientY - bounds.top;
     pointerState.active = true;
     if (state === STATES.MENU) return;
-    const hit = hitAreas.find((area) => (
-      pointerState.x >= area.x &&
-      pointerState.x <= area.x + area.width &&
-      pointerState.y >= area.y &&
-      pointerState.y <= area.y + area.height
-    ));
+    const hit = findHitAreaAt(pointerState.x, pointerState.y);
     hoveredAction = hit ? hit.action : null;
     canvas.style.cursor = hit ? "pointer" : "default";
   });
@@ -1285,9 +1308,11 @@
     pointerState.active = true;
     pointerState.isDown = true;
 
-    const hit = hitAreas.find((area) => x >= area.x && x <= area.x + area.width && y >= area.y && y <= area.y + area.height);
+    const hit = findHitAreaAt(x, y);
     if (hit) {
       event.preventDefault();
+      // Canvas actions are taps/clicks, not pointer-steering gestures.
+      pointerState.isDown = false;
       handleCanvasAction(hit.action);
     }
   });
