@@ -6,18 +6,28 @@ A 2D electrical simulation game built with HTML5 Canvas, vanilla JavaScript, and
 
 Players operate glacier-floe commutator rigs across narrow fjord channels. They flip brush contacts around each unit to maintain direct current as rotors spin, while managing dual batteries, high-speed dashes, and calving iceberg hazards.
 
-## Current Progress (Phase 07 — Glacier & Iceberg Hazard System)
+## Gameplay Features
 
-- **Phase 01 — Project Foundation**: Responsive HTML5 Canvas, `index.html`, `style.css`, `game.js`, and initial `MENU` -> placeholder flow.
-- **Phase 02 — Main Menu & Visual Interface**: Arctic/Fjord visual theme, glacier horizon, drifting ice floes, **HOW TO PLAY** briefing dialog, and **SOUND ON / OFF** toggle UI.
-- **Phase 03 — Canvas Engine & Game-State System**: Centralized state machine (`MENU`, `PLAYING`, `PAUSED`, `LEVEL_COMPLETE`, `GAME_OVER`), clamped delta-time `requestAnimationFrame` loop, DPR scaling, and pause/resume.
-- **Phase 04 — Core Commutator Mechanics**: Split-ring commutator rig on Canvas, continuous rotor animation, brush-flip controls (`F`, `Enter`, or clicking/tapping the rig), and live DC alignment status.
-- **Phase 05 — Dual-Battery System**: Independent **CELL A · PORT** and **CELL B · STBD** gauges, controlled dash consumption (`30%` over `0.45s`), insufficient-charge protection, and DC-powered battery recovery.
-- **Phase 06 — Dash Movement & Physics**: Smooth directional movement (`WASD` / Arrow keys / pointer steering), high-speed dash (`Shift`, `E`, **DASH**), channel boundaries, and pause freeze.
-- **Phase 07 — Glacier & Iceberg Hazard System**:
-  - Calving iceberg hazards with crystalline polygon rendering, predictable top-of-channel warning indicators, and lane projection lines before entry.
-  - Level 1 (**FJORD CHANNEL**) and Level 2 (**GLACIER SURGE**) difficulty tuning for spawn rate, iceberg speed, warning duration, and collision penalty.
-  - Rig-to-iceberg collision detection applying a battery surge drain (`18%` / `24%`), knockback impulse, and brief recovery window without breaking the dual-battery system.
+- **Level 1 - Fjord Channel**: A seven-step guided tutorial introduces movement, rotor timing, brush flipping, DC alignment, battery recovery, dashing, and iceberg hazards. Maintain aligned DC for 12 seconds to complete the relay.
+- **Level 2 - Glacier Surge**: Two visible lanes, Port and Starboard, each have an independent target that needs 20 seconds of powered DC alignment. Complete both targets to win.
+- **Commutator and power**: Rotor timing determines DC flow. Two independently selectable batteries recover while DC flows; a dash spends 30% of its selected cell. Both cells depleted ends the run.
+- **Iceberg hazards**: Lane-specific warnings precede blocking icebergs. Collisions apply a battery penalty, knockback, and a short recovery window.
+- **Game flow**: Pause and resume, restart the current level, return to the main menu, and distinct victory and defeat states.
+- **Canvas and audio**: Responsive HTML5 Canvas with keyboard, mouse, and touch input. Sound effects use the built-in Web Audio API; no external dependencies or audio assets are required.
+
+## Controls
+
+| Action | Keyboard | Mouse / touch |
+| --- | --- | --- |
+| Move | `WASD` or arrow keys | Press and drag in the channel |
+| Flip brushes | `F` or `Enter` | Click or tap the commutator rig or the Flip Brushes button |
+| Dash | `Shift` or `E` | Click or tap Dash |
+| Select battery | `1` for Cell A, `2` for Cell B, `Q` to switch | Click or tap a battery gauge |
+| Switch lane (Level 2) | `Tab` | Use the keyboard; steer within the selected lane |
+| Pause / resume | `Space`, `P`, or `Escape` | Click or tap Pause / Resume |
+| Return to menu | `M` | Click or tap Return to Menu |
+| Restart after victory or defeat | `R` | Click or tap Restart Level |
+| Toggle sound | Use the Sound button above the game | Click or tap the Sound button above the game |
 
 ## Project Structure
 

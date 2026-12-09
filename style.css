@@ -172,7 +172,7 @@ button:focus-visible,
 }
 
 .stage-shell.is-running #game-canvas {
-  touch-action: manipulation;
+  touch-action: none;
 }
 
 .menu-overlay {

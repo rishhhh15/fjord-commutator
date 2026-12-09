@@ -266,6 +266,10 @@
   const hitAreas = [];
   const pointerState = { x: 0, y: 0, active: false, isDown: false };
   const inputKeys = new Set();
+  const movementCodes = new Set([
+    "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown",
+    "KeyA", "KeyD", "KeyW", "KeyS",
+  ]);
 
   function ensureAudioContext() {
     if (audioContext || audioUnavailable) return Boolean(audioContext);
@@ -484,11 +488,12 @@
       : hovered ? "#74e8f5" : "rgba(116, 232, 245, 0.48)";
     context.lineWidth = 1.2;
     context.stroke();
+    const fontSize = Math.max(8, Math.min(12, (width - 16) / Math.max(1, label.length * 0.62)));
     drawText(
       label,
       x + width / 2,
       y + height / 2,
-      "600 12px Consolas, monospace",
+      `600 ${fontSize}px Consolas, monospace`,
       primary ? "#061620" : "#f2f9fb"
     );
     hitAreas.push({ action, x, y, width, height });
@@ -1392,9 +1397,13 @@
   }
 
   function drawObjectiveProgress(compact) {
+    const laneLabel = simState.rig.lane === "starboard" ? "STARBOARD" : "PORT";
+    const streak = simState.commutator.alignmentStreakTime.toFixed(1);
+    const relay = simState.objectives.targets[0];
+    const relayProgress = `${Math.min(relay.progressSeconds, relay.requiredSeconds).toFixed(1)}/${relay.requiredSeconds}s`;
     const text = selectedLevel === 2
-      ? `${simState.rig.lane === "starboard" ? "STARBOARD" : "PORT"} LANE  ·  DC STREAK ${simState.commutator.alignmentStreakTime.toFixed(1)}s`
-      : `RELAY ${Math.min(simState.objectives.targets[0].progressSeconds, simState.objectives.targets[0].requiredSeconds).toFixed(1)}/${simState.objectives.targets[0].requiredSeconds}s  ·  DC STREAK ${simState.commutator.alignmentStreakTime.toFixed(1)}s`;
+      ? compact ? `${laneLabel} · DC ${streak}s` : `${laneLabel} LANE  ·  DC STREAK ${streak}s`
+      : compact ? `RELAY ${relayProgress} · DC ${streak}s` : `RELAY ${relayProgress}  ·  DC STREAK ${streak}s`;
     drawText(
       text,
       22,
@@ -1412,9 +1421,16 @@
     const stepIndex = tutorial.active ? tutorial.stepIndex : TUTORIAL_STEPS.length - 1;
     const step = TUTORIAL_STEPS[stepIndex];
     const x = compact ? 12 : 22;
-    const y = height - (compact ? 190 : 190);
     const panelWidth = Math.min(compact ? width - 24 : 390, width - x * 2);
-    const panelHeight = 82;
+    const titleFontSize = width < 360 ? 8 : compact ? 9 : 10;
+    const titleFont = `700 ${titleFontSize}px Consolas, monospace`;
+    const lines = tutorial.active ? step.lines : ["You have learned the rig controls. Keep both cells charged", "and watch for amber iceberg warnings in the channel."];
+    const bodyFontSize = compact ? 8 : 10;
+    const bodyFont = `${bodyFontSize}px 'Segoe UI', system-ui, sans-serif`;
+    const wrappedLines = wrapCanvasLines(lines, panelWidth - 24, bodyFont);
+    const lineGap = compact ? 10 : 14;
+    const panelHeight = Math.max(82, 39 + Math.max(0, wrappedLines.length - 1) * lineGap + bodyFontSize / 2 + 12);
+    const y = height - 108 - panelHeight;
     roundedRectPath(x, y, panelWidth, panelHeight, 10);
     context.fillStyle = "rgba(6, 19, 28, 0.92)";
     context.fill();
@@ -1425,11 +1441,10 @@
     const title = tutorial.active
       ? `TRAINING ${stepIndex + 1}/${TUTORIAL_STEPS.length} · ${Math.round(getTutorialProgressRatio(tutorial) * 100)}% · ${step.title}`
       : "TUTORIAL COMPLETE   ·   ICEBERG HAZARDS ACTIVE";
-    drawText(title, x + 12, y + 17, `700 ${compact ? "9px" : "10px"} Consolas, monospace`, "#74e8f5", "left");
+    drawText(title, x + 12, y + 17, titleFont, "#74e8f5", "left");
 
-    const lines = tutorial.active ? step.lines : ["You have learned the rig controls. Keep both cells charged", "and watch for amber iceberg warnings in the channel."];
-    lines.forEach((line, index) => {
-      drawText(line, x + 12, y + 39 + index * 14, `${compact ? "9px" : "10px"} 'Segoe UI', system-ui, sans-serif`, "#dff6fb", "left");
+    wrappedLines.forEach((line, index) => {
+      drawText(line, x + 12, y + 39 + index * lineGap, bodyFont, "#dff6fb", "left");
     });
 
     const gap = 4;
@@ -1445,6 +1460,25 @@
         context.fill();
       }
     }
+  }
+
+  function wrapCanvasLines(lines, maxWidth, font) {
+    context.font = font;
+    return lines.flatMap((line) => {
+      const wrapped = [];
+      let current = "";
+      line.split(/\s+/).forEach((word) => {
+        const candidate = current ? `${current} ${word}` : word;
+        if (current && context.measureText(candidate).width > maxWidth) {
+          wrapped.push(current);
+          current = word;
+        } else {
+          current = candidate;
+        }
+      });
+      if (current) wrapped.push(current);
+      return wrapped;
+    });
   }
 
   function getTutorialStepRatio(tutorial) {
@@ -2161,13 +2195,18 @@
   function resetSimulationState() {
     simState = createInitialSimulationState();
     elapsedTime = 0;
-    hoveredAction = null;
+    clearActiveInput();
+    previousTimestamp = null;
+  }
+
+  function clearActiveInput() {
     inputKeys.clear();
     pointerState.x = 0;
     pointerState.y = 0;
     pointerState.active = false;
     pointerState.isDown = false;
-    previousTimestamp = null;
+    hoveredAction = null;
+    canvas.style.cursor = "default";
   }
 
   function isTerminalState() {
@@ -2184,6 +2223,8 @@
 
     const previousState = state;
     state = nextState;
+
+    if (state !== STATES.PLAYING) clearActiveInput();
 
     if (isTerminalState() && animationFrameId !== null) {
       window.cancelAnimationFrame(animationFrameId);
@@ -2398,6 +2439,7 @@
 
   canvas.addEventListener("pointerdown", (event) => {
     if (state === STATES.MENU) return;
+    if (event.isPrimary === false || (event.pointerType === "mouse" && event.button !== 0)) return;
     const bounds = canvas.getBoundingClientRect();
     const x = event.clientX - bounds.left;
     const y = event.clientY - bounds.top;
@@ -2412,6 +2454,15 @@
       // Canvas actions are taps/clicks, not pointer-steering gestures.
       pointerState.isDown = false;
       handleCanvasAction(hit.action);
+    } else {
+      event.preventDefault();
+      if (typeof canvas.setPointerCapture === "function") {
+        try {
+          canvas.setPointerCapture(event.pointerId);
+        } catch (error) {
+          // Pointer capture can fail after an interrupted gesture.
+        }
+      }
     }
   });
 
@@ -2425,7 +2476,7 @@
   });
 
   window.addEventListener("keydown", (event) => {
-    inputKeys.add(event.code);
+    if (state === STATES.PLAYING && movementCodes.has(event.code)) inputKeys.add(event.code);
     if (instructionsDialog.open) {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -2437,7 +2488,7 @@
     if (state === STATES.PLAYING || state === STATES.PAUSED) {
       if (event.key === "Escape" || event.code === "Space" || event.key.toLowerCase() === "p") {
         event.preventDefault();
-        togglePause();
+        if (!event.repeat) togglePause();
       } else if (event.key.toLowerCase() === "m") {
         event.preventDefault();
         returnToMenu();
@@ -2449,10 +2500,10 @@
         (event.key.toLowerCase() === "f" || event.key === "Enter")
       ) {
         event.preventDefault();
-        flipBrushes();
+        if (!event.repeat) flipBrushes();
       } else if (state === STATES.PLAYING && (event.key.toLowerCase() === "e" || event.key === "Shift")) {
         event.preventDefault();
-        triggerDash();
+        if (!event.repeat) triggerDash();
       } else if (
         state === STATES.PLAYING &&
         ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)
@@ -2460,19 +2511,23 @@
         event.preventDefault();
       } else if (state === STATES.PLAYING && event.key === "1") {
         event.preventDefault();
-        selectBatteryBank("primary");
+        if (!event.repeat) selectBatteryBank("primary");
       } else if (state === STATES.PLAYING && event.key === "2") {
         event.preventDefault();
-        selectBatteryBank("secondary");
+        if (!event.repeat) selectBatteryBank("secondary");
       } else if (state === STATES.PLAYING && event.key.toLowerCase() === "q") {
         event.preventDefault();
-        selectBatteryBank(simState.batteries.activeBank === "primary" ? "secondary" : "primary");
+        if (!event.repeat) {
+          selectBatteryBank(simState.batteries.activeBank === "primary" ? "secondary" : "primary");
+        }
       }
     } else if (isTerminalState()) {
       if (event.key.toLowerCase() === "r") {
         event.preventDefault();
-        unlockAudioFromInteraction();
-        transitionTo(STATES.PLAYING);
+        if (!event.repeat) {
+          unlockAudioFromInteraction();
+          transitionTo(STATES.PLAYING);
+        }
       } else if (event.key === "Escape") {
         event.preventDefault();
         returnToMenu();
@@ -2484,24 +2539,40 @@
     inputKeys.delete(event.code);
   });
 
+  window.addEventListener("blur", clearActiveInput);
+
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
       previousTimestamp = null;
+      syncRotorAudioWithGameState();
+      requestNextFrame();
+    } else {
+      clearActiveInput();
+      if (animationFrameId !== null) {
+        window.cancelAnimationFrame(animationFrameId);
+        animationFrameId = null;
+      }
+      stopTransientAudio();
+      stopRotorAudio();
     }
   });
 
   window.addEventListener("resize", render);
 
   window.addEventListener("pagehide", () => {
+    clearActiveInput();
     if (animationFrameId !== null) {
       window.cancelAnimationFrame(animationFrameId);
       animationFrameId = null;
     }
+    stopTransientAudio();
+    stopRotorAudio();
   });
 
   window.addEventListener("pageshow", (event) => {
     if (event.persisted) {
       previousTimestamp = null;
+      syncRotorAudioWithGameState();
       requestNextFrame();
     }
   });
